@@ -1,0 +1,62 @@
+{
+ "batchcomplete": true,
+ "continue": {
+  "gsroffset": 3,
+  "continue": "gsroffset||"
+ },
+ "query": {
+  "pages": [
+   {
+    "pageid": 17133971,
+    "ns": 0,
+    "title": "Environmental policy of the United States",
+    "index": 2,
+    "extract": "The environmental policy of the United States is a federal governmental action to regulate activities that have an environmental impact in the United States. The goal of environmental policy is to protect the environment for future generations while interfering as little as possible with the efficiency of commerce or the liberty of the people and to limit inequity in who is burdened with environmental costs. Framing of environmental issues often influences how policies are developed, especially when economic concerns or national security are used to either justify or contest actions. As his first...",
+    "contentmodel": "wikitext",
+    "pagelanguage": "en",
+    "pagelanguagehtmlcode": "en",
+    "pagelanguagedir": "ltr",
+    "touched": "2026-12-23T10:46:30Z",
+    "lastrevid": 1392974042,
+    "length": 125164,
+    "fullurl": "https://en.wikipedia.org/wiki/Environmental_policy_of_the_United_States",
+    "editurl": "https://en.wikipedia.org/w/index.php?title=Environmental_policy_of_the_United_States&action=edit",
+    "canonicalurl": "https://en.wikipedia.org/wiki/Environmental_policy_of_the_United_States"
+   },
+   {
+    "pageid": 83805796,
+    "ns": 0,
+    "title": "Environmental policy of the second Trump administration",
+    "index": 3,
+    "extract": "The environmental policy of the second Trump administration was a shift from the Biden administration. The Trump administration has prioritized economic concerns over environmental ones, advocated for increased oil production, and has withdrawn the United States from the Paris Climate Agreement.",
+    "contentmodel": "wikitext",
+    "pagelanguage": "en",
+    "pagelanguagehtmlcode": "en",
+    "pagelanguagedir": "ltr",
+    "touched": "2026-12-24T19:36:54Z",
+    "lastrevid": 1389723362,
+    "length": 62854,
+    "fullurl": "https://en.wikipedia.org/wiki/Environmental_policy_of_the_second_Trump_administration",
+    "editurl": "https://en.wikipedia.org/w/index.php?title=Environmental_policy_of_the_second_Trump_administration&action=edit",
+    "canonicalurl": "https://en.wikipedia.org/wiki/Environmental_policy_of_the_second_Trump_administration"
+   },
+   {
+    "pageid": 84744873,
+    "ns": 0,
+    "title": "Bipartisan American Affordability and Jobs Act of 2026",
+    "index": 1,
+    "extract": "The Bipartisan American Affordability and Jobs Act (BAAJA) is a 2026 United States federal law on energy policy which reforms regulatory processes related to the authorization of major projects. It speeds major infrastructure projects by expediting review under the National Environmental Policy Act, the Endangered Species Act and National Historic Preservation Act, removing opportunities for delay and pretextual litigation. Further, the law mandates changes to the management of the electrical grid, including expanding the powers of the Federal Energy Regulatory Commission and setting standards...",
+    "contentmodel": "wikitext",
+    "pagelanguage": "en",
+    "pagelanguagehtmlcode": "en",
+    "pagelanguagedir": "ltr",
+    "touched": "2026-12-24T12:14:21Z",
+    "lastrevid": 1393119523,
+    "length": 53236,
+    "fullurl": "https://en.wikipedia.org/wiki/Bipartisan_American_Affordability_and_Jobs_Act_of_2026",
+    "editurl": "https://en.wikipedia.org/w/index.php?title=Bipartisan_American_Affordability_and_Jobs_Act_of_2026&action=edit",
+    "canonicalurl": "https://en.wikipedia.org/wiki/Bipartisan_American_Affordability_and_Jobs_Act_of_2026"
+   }
+  ]
+ }
+}

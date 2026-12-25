@@ -1,0 +1,51 @@
+name: CI
+
+# Tests on pull requests only. Nothing here reads a secret, calls a model or posts a forecast.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the base branch is needed, to compare its ledger with this one
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: "0.11.32"
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run pytest
+      - run: uv run forecast-bot ledger verify
+      - name: The ledger only grows
+        # The chain check above is within one file, so it passes a ledger with its last lines cut off or
+        # one rebuilt from scratch. This step is the append-only check: the base branch's ledger must be,
+        # byte for byte, the start of this pull request's ledger. A missing base branch fails the step.
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git rev-parse --verify --quiet "origin/$BASE_REF^{commit}" > /dev/null
+          mkdir -p "$RUNNER_TEMP/base"
+          if git cat-file -e "origin/$BASE_REF:ledger/forecasts.jsonl" 2> /dev/null; then
+            git show "origin/$BASE_REF:ledger/forecasts.jsonl" > "$RUNNER_TEMP/base/forecasts.jsonl"
+          fi
+          uv run forecast-bot ledger check-append --base "$RUNNER_TEMP/base/forecasts.jsonl"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - run: node scripts/check-quality-manual.mjs --self-test
+      - run: node scripts/check-quality-manual.mjs
