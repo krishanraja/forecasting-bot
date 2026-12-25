@@ -17,7 +17,7 @@ PROBABILITY_MAX = 0.98
 # Per-run caps. A workflow input may lower them; nothing may raise them above the hard ceilings.
 DEFAULT_MAX_QUESTIONS = 10
 HARD_MAX_QUESTIONS = 600
-DEFAULT_MAX_COST_USD = 0.50
+DEFAULT_MAX_COST_USD = 0.25
 HARD_MAX_COST_USD = 5.00
 # Used when the model route does not report what a call cost. Deliberately high for a cheap model.
 ASSUMED_COST_PER_CALL_USD = 0.01
@@ -31,6 +31,11 @@ MIN_RESOLVED_TO_SCORE = 30
 BOOTSTRAP_ITERATIONS = 2000
 BOOTSTRAP_SEED = "forecasting-bot-score-v1"
 BOOTSTRAP_LEVEL = 0.90
+
+# The fleet model route (model_client.FleetRouteModelClient). "draft" is the route's job for long text.
+FLEET_JOB = "draft"
+FLEET_LABEL = "forecast"
+FLEET_MAX_TOKENS = 1500
 
 # Names only. Values live in GitHub and are never printed, logged or written.
 SECRET_METACULUS_TOKEN = "METACULUS_TOKEN"

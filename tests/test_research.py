@@ -125,3 +125,29 @@ def test_requests_to_wikipedia_are_spaced_out():
     research.research("one")
     research.research("two")
     assert pauses and all(p == 1.0 for p in pauses)
+
+
+def test_requests_from_many_threads_go_one_at_a_time_with_the_pause_between_them():
+    import threading
+    import time
+
+    inside, most, pauses = [0], [0], []
+    guard = threading.Lock()
+
+    def fetch(url):
+        with guard:
+            inside[0] += 1
+            most[0] = max(most[0], inside[0])
+        time.sleep(0.01)
+        with guard:
+            inside[0] -= 1
+        return b'{"query":{"pages":[{"index":1,"title":"T","fullurl":"https://en.wikipedia.org/wiki/T"}]}}'
+
+    research = WikipediaResearch(fetch=fetch, pause=pauses.append)
+    threads = [threading.Thread(target=research.research, args=(f"question {i}",)) for i in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert most[0] == 1, "two requests were in flight at once, so the spacing does not hold"
+    assert len(pauses) == 5, "every request after the first waits"

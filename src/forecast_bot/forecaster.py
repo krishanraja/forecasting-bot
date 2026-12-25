@@ -6,8 +6,8 @@ import re
 from datetime import date
 
 from . import research
-from .guardrails import RunBudget, clip_probability, require_sources
-from .model_client import ModelClient, ModelReply
+from .guardrails import BudgetExceededError, RunBudget, clip_probability, require_sources
+from .model_client import ModelCapReachedError, ModelClient, ModelReply
 from .research import Source
 
 
@@ -62,9 +62,14 @@ def binary_prompt(
 
 
 def ask(model: ModelClient, budget: RunBudget, prompt: str, sources: list[Source], question_id: str) -> ModelReply:
-    """The only place a model is called. No sources, no call. Over budget, no call."""
+    """The only place a model is called. No sources, no call. Over budget, no call. After a cap answer, no call."""
     require_sources(sources, question_id)
     budget.reserve_call()
-    reply = model.complete(prompt)
+    try:
+        reply = model.complete(prompt)
+    except ModelCapReachedError as error:
+        # The route is capped. Asking it again for every remaining question would only be refused again.
+        budget.close(str(error))
+        raise BudgetExceededError(str(error)) from error
     budget.record_call(reply.cost_usd)
     return reply

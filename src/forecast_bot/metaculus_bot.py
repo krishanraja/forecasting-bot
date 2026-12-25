@@ -26,7 +26,7 @@ from forecasting_tools.data_models.forecast_report import ForecastReport
 
 from . import config
 from .forecaster import ask, binary_prompt, parse_probability
-from .guardrails import GuardrailError, RunBudget, clip_probability, require_sources
+from .guardrails import GuardrailError, NoSourcesError, RunBudget, clip_probability, require_sources
 from .ledger import ForecastEntry, Ledger, question_text_hash, utc_now
 from .model_client import ModelClient
 from .research import ResearchProvider, Source, render
@@ -78,7 +78,17 @@ class LedgerFirstBot(ForecastBot):
         self._clock = clock
         self._reports_dir = Path(reports_dir) if reports_dir else None
         self._sources: dict[str, list[Source]] = {}
+        self._answered_by: dict[str, list[str]] = {}
+        self.warnings: list[str] = []
+        self.no_source: list[str] = []
         self.skipped: list[str] = []
+
+    @property
+    def ledger_path(self) -> Path:
+        return self._ledger.path
+
+    def ledger_head(self) -> str:
+        return self._ledger.head()
 
     @classmethod
     def _llm_config_defaults(cls) -> dict[str, Any]:
@@ -104,7 +114,12 @@ class LedgerFirstBot(ForecastBot):
 
     async def run_research(self, question: MetaculusQuestion) -> str:
         sources = await asyncio.to_thread(self._researcher.research, question.question_text)
-        require_sources(sources, question_key(question))
+        try:
+            require_sources(sources, question_key(question))
+        except NoSourcesError:
+            # The guardrail working as designed, not a fault: counted apart so a run can say which is which.
+            self.no_source.append(question.page_url)
+            raise
         self._sources[question_key(question)] = sources
         return render(sources)
 
@@ -121,6 +136,7 @@ class LedgerFirstBot(ForecastBot):
         MonetaryCostManager.increase_current_usage_in_parent_managers(
             config.ASSUMED_COST_PER_CALL_USD if reply.cost_usd is None else reply.cost_usd
         )
+        self._answered_by.setdefault(question_key(question), []).append(reply.model)
         return ReasonedPrediction(prediction_value=parse_probability(reply.text), reasoning=reply.text)
 
     async def _run_forecast_on_multiple_choice(self, question: Any, research: str) -> Any:
@@ -143,7 +159,8 @@ class LedgerFirstBot(ForecastBot):
                 question_id=key,
                 question_text_sha256=question_text_hash(question.question_text),
                 probability=report.prediction,
-                model=self._model.model_name,
+                # The model the route says answered, not the one asked for. They can differ.
+                model="+".join(sorted(set(self._answered_by.get(key, [])))) or self._model.model_name,
                 sources=[source.for_ledger() for source in sources],
                 created_at=self._clock(),
                 method_version=config.METHOD_VERSION,
@@ -157,6 +174,25 @@ class LedgerFirstBot(ForecastBot):
             self._reports_dir.mkdir(parents=True, exist_ok=True)
             (self._reports_dir / f"{key}.md").write_text(report.explanation, encoding="utf-8")
         if self._submit:
-            await report.publish_report_to_metaculus(metaculus_client=self.metaculus_client)
-            self._ledger.append_posted(record["entry_id"], posted_at=self._clock(), via="metaculus-api")
+            self._post(question, report, record["entry_id"])
         return report
+
+    def _post(self, question: MetaculusQuestion, report: ForecastReport, entry_id: str) -> None:
+        """Post the prediction, record it as posted at once, then post the comment.
+
+        forecasting-tools' own publish_report_to_metaculus does both posts in one call. If the comment failed
+        there, the forecast would be live with no posted line, and the next run would skip the question as
+        already forecast, so it would never be scored. So the two posts are made here, and the posted line
+        is written between them. A comment that fails is a warning: the forecast is public and recorded.
+        """
+        if question.id_of_question is None or question.id_of_post is None:
+            raise GuardrailError("posting needs the question id and the post id; nothing was posted")
+        client = self.metaculus_client
+        client.post_binary_question_prediction(question.id_of_question, report.prediction)
+        self._ledger.append_posted(entry_id, posted_at=self._clock(), via="metaculus-api")
+        try:
+            client.post_question_comment(question.id_of_post, report.explanation)
+        except Exception as error:  # noqa: BLE001 - the forecast is posted and recorded; say so and go on
+            line = f"{question.page_url}: forecast posted and recorded, comment failed ({type(error).__name__})"
+            self.warnings.append(line)
+            logger.warning("%s", line)

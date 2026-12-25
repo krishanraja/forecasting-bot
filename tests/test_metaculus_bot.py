@@ -9,7 +9,7 @@ from forecast_bot import config
 from forecast_bot.guardrails import GuardrailError, RunBudget
 from forecast_bot.ledger import Ledger
 from forecast_bot.metaculus_bot import LedgerFirstBot
-from forecast_bot.model_client import FixtureModelClient
+from forecast_bot.model_client import FixtureModelClient, ModelCapReachedError, ModelReply
 from forecast_bot.research import FixtureResearch, Source
 
 SOURCE = Source("https://en.wikipedia.org/wiki/Example", "Example", "2026-12-25T00:00:00Z", "An excerpt.")
@@ -24,9 +24,9 @@ class RealishModel(FixtureModelClient):
 class FakeMetaculus:
     """Stands in for forecasting-tools' MetaculusClient. Records what would be posted, and what the ledger held then."""
 
-    def __init__(self, ledger_path, fail=False):
-        self.predictions, self.comments, self.ledger_at_post = [], [], []
-        self._ledger_path, self._fail = ledger_path, fail
+    def __init__(self, ledger_path, fail=False, fail_comment=False):
+        self.predictions, self.comments, self.ledger_at_post, self.ledger_at_comment = [], [], [], []
+        self._ledger_path, self._fail, self._fail_comment = ledger_path, fail, fail_comment
 
     def post_binary_question_prediction(self, question_id, prediction_in_decimal):
         self.ledger_at_post.append(self._ledger_path.read_text() if self._ledger_path.exists() else "")
@@ -35,6 +35,9 @@ class FakeMetaculus:
         self.predictions.append((question_id, prediction_in_decimal))
 
     def post_question_comment(self, post_id, comment):
+        self.ledger_at_comment.append(self._ledger_path.read_text())
+        if self._fail_comment:
+            raise RuntimeError("the comment endpoint is down")
         self.comments.append((post_id, comment))
 
 
@@ -44,7 +47,7 @@ def questions():
 
 def make(tmp_path, *, submit, reply="Reasons.\nProbability: 30%", sources=(SOURCE,), budget=None, model=None, **kw):
     path = tmp_path / "ledger.jsonl"
-    fake = FakeMetaculus(path, fail=kw.pop("fail", False))
+    fake = FakeMetaculus(path, fail=kw.pop("fail", False), fail_comment=kw.pop("fail_comment", False))
     bot = LedgerFirstBot(
         model=model or (RealishModel(reply) if submit else FixtureModelClient(reply)),
         researcher=FixtureResearch(list(sources)),
@@ -201,3 +204,53 @@ def test_the_prompt_carries_the_sources_and_no_key(tmp_path):
     run(bot, questions()[:1])
     prompt = bot._model.prompts[0]
     assert SOURCE.url in prompt and "An excerpt." in prompt and "NEPA" in prompt
+
+
+def test_the_posted_line_is_written_after_the_prediction_and_before_the_comment(tmp_path):
+    bot, fake, ledger = make(tmp_path, submit=True)
+    run(bot, questions()[:1])
+    kinds = [json.loads(line)["kind"] for line in fake.ledger_at_comment[0].splitlines()]
+    assert kinds == ["forecast", "posted"], "the posted line must not wait for the comment"
+
+
+def test_a_forecast_that_posted_is_recorded_even_when_its_comment_fails(tmp_path):
+    bot, fake, ledger = make(tmp_path, submit=True, fail_comment=True)
+    reports = run(bot, questions()[:1])
+    assert fake.predictions == [(800001, 0.3)] and fake.comments == []
+    assert not isinstance(reports[0], BaseException), "the forecast is live, so the question did not fail"
+    assert [r["kind"] for r in ledger.records()] == ["forecast", "posted"]
+    assert len(ledger.posted_forecasts()) == 1, "a live forecast with no posted line would never be scored"
+    assert len(bot.warnings) == 1 and "comment failed" in bot.warnings[0]
+
+
+def test_the_ledger_names_the_model_that_answered_not_the_one_asked_for(tmp_path):
+    class Rerouted(RealishModel):
+        def complete(self, prompt):
+            return ModelReply(text="Probability: 30%", model="provider/the-one-that-answered", cost_usd=0.001)
+
+    bot, _, ledger = make(tmp_path, submit=True, model=Rerouted("unused", model_name="the-one-asked-for"))
+    run(bot, questions()[:1])
+    assert next(ledger.records())["model"] == "provider/the-one-that-answered"
+
+
+def test_a_question_with_no_source_is_counted_apart_from_a_fault(tmp_path):
+    bot, _, _ = make(tmp_path, submit=False, sources=())
+    reports = run(bot, questions())
+    assert len(bot.no_source) == 3 and all(isinstance(r, BaseException) for r in reports)
+
+
+def test_a_capped_route_is_asked_once_and_never_again_in_the_run(tmp_path):
+    class Capped(RealishModel):
+        calls = 0
+
+        def complete(self, prompt):
+            type(self).calls += 1
+            raise ModelCapReachedError("the fleet route answered HTTP 429")
+
+    budget = RunBudget(max_questions=10, max_cost_usd=1.0)
+    bot, fake, ledger = make(tmp_path, submit=True, budget=budget, model=Capped("unused"))
+    reports = run(bot, questions())
+    assert all(isinstance(r, BaseException) for r in reports)
+    assert budget.closed_reason and "429" in budget.closed_reason
+    assert Capped.calls == 1, "after one cap answer the other questions must not call the route"
+    assert list(ledger.records()) == [] and fake.predictions == []

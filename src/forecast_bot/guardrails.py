@@ -51,6 +51,7 @@ class RunBudget:
     questions_started: int = 0
     cost_usd: float = 0.0
     model_calls: int = 0
+    closed_reason: str | None = None  # set when the model route says its own cap is reached
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def __post_init__(self) -> None:
@@ -68,11 +69,18 @@ class RunBudget:
     def reserve_call(self, estimate_usd: float = config.ASSUMED_COST_PER_CALL_USD) -> None:
         """Called before a model call. Refuses when the estimate would pass the cap."""
         with self._lock:
+            if self.closed_reason is not None:
+                raise BudgetExceededError(f"no further model call this run: {self.closed_reason}")
             if self.cost_usd + estimate_usd > self.max_cost_usd + 1e-12:
                 raise BudgetExceededError(
                     f"cost cap reached: {self.cost_usd:.4f} spent, {estimate_usd:.4f} more would pass "
                     f"{self.max_cost_usd:.2f} USD"
                 )
+
+    def close(self, reason: str) -> None:
+        """The model route refused on its own cap. Every later call in this run is refused here, uncalled."""
+        with self._lock:
+            self.closed_reason = reason
 
     def record_call(self, cost_usd: float | None) -> float:
         """Called after a model call. An unreported cost is counted at the assumed price, never as zero."""

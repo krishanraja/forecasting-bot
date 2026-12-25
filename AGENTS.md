@@ -22,8 +22,8 @@ It is deliberately separate from the private AI observatory, whose calls are int
 
 1. **A forecast posted in public is a publication under Krish's name and is permanent.** Nothing here publishes on a merge or on a clock. Every workflow that could post starts by hand, with `dry_run` defaulting to true. A real post needs `dry_run` false on that run AND the repository variable `ALLOW_REAL_SUBMISSION` set to `yes`. Only Krish sets that variable. No session sets it, asks a tool to set it, or adds a schedule.
 2. **Accounts and names are Krish's.** The Metaculus account and bot name, the ForecastBench registration, the organisation name and the public model name are his to create and choose. Never create an account or pick a public name. A ForecastBench model name cannot be changed or removed once posted.
-3. **Ledger first.** Every forecast is appended to the ledger before it is posted, in a dry run too. Lines are only added. A question that has a posted line takes no further forecast. `forecast-bot ledger verify` must pass on every pull request.
-4. **No provider key.** Model calls go through `ModelClient`. The live route is Control Center's fleet model route on this repository's own caller bearer, inside its daily cap. Do not add OpenRouter, OpenAI, Anthropic or any other provider key as a path. The fleet route's request and response shape is marked UNVERIFIED in `src/forecast_bot/model_client.py` until someone checks it against Control Center's `docs/app/everywhere/fleet-models.md`.
+3. **Ledger first.** Every forecast is appended to the ledger before it is posted, in a dry run too. Lines are only added. A question that has a posted line takes no further forecast. On every pull request `forecast-bot ledger verify` must pass, and so must `forecast-bot ledger check-append` against the base branch's ledger: the chain alone does not notice lines cut off the end or a file written again. Never rewrite, reorder or shorten `ledger/forecasts.jsonl`, and never start a real run while a `ledger/run-*` branch is unmerged.
+4. **No provider key.** Model calls go through `ModelClient`. The live route is Control Center's fleet model route on this repository's own caller bearer, inside its daily cap. Do not add OpenRouter, OpenAI, Anthropic or any other provider key as a path. The fleet route's request and response shape in `src/forecast_bot/model_client.py` was compared with Control Center's `docs/app/everywhere/fleet-models.md` on 2026-12-25 and is marked UNVERIFIED AGAINST THE LIVE ROUTE until a real call has been made. When the route says a cap is reached, the run stops asking; do not add a retry.
 5. **Public sources only.** Research reads only the hosts in `PUBLIC_HOSTS` (`src/forecast_bot/research.py`). Never read the private observatory, Control Center's records or any private system for a forecast, and never copy anything from them into this tree. Adding a host is a reviewed change with a recorded fixture.
 6. **Guardrails are code, and each has a test that can fail.** Probabilities clipped to 0.02 to 0.98; no forecast without a source; a question cap and a cost cap per run; a ForecastBench set refused under 95% coverage of either question type. Do not loosen one to make a run pass.
 7. **A change of method is a new version.** Changing the prompt, the band, the research or the aggregation bumps `METHOD_VERSION` in `src/forecast_bot/config.py`. A forecast keeps the version it was made under.
@@ -42,9 +42,10 @@ It is deliberately separate from the private AI observatory, whose calls are int
 | `src/forecast_bot/config.py` | Every number and name a guardrail rests on |
 | `src/forecast_bot/metaculus_bot.py` | `LedgerFirstBot`, the forecasting-tools subclass |
 | `src/forecast_bot/forecastbench.py` | Question set reader, forecast set builder and validator |
-| `src/forecast_bot/model_client.py` | The model door: fixture client and the UNVERIFIED fleet route client |
+| `src/forecast_bot/model_client.py` | The model door: fixture client and the fleet route client, never yet called |
 | `src/forecast_bot/research.py` | Public research and the host allowlist |
 | `src/forecast_bot/ledger.py`, `ledger/` | The ledger format, its checks, and the ledger itself once a real run exists |
+| `src/forecast_bot/pending.py` | The check that refuses a real run that could fork the ledger |
 | `src/forecast_bot/scorer.py` | Brier score, baselines, seeded paired bootstrap |
 | `src/forecast_bot/guardrails.py` | The guardrails |
 | `tests/` | The tests and their recorded fixtures |
@@ -52,7 +53,7 @@ It is deliberately separate from the private AI observatory, whose calls are int
 
 ## Checks before pushing
 
-`uv run ruff check .`, `uv run pytest`, `uv run forecast-bot ledger verify` and `node scripts/check-quality-manual.mjs`. CI runs the same on every pull request.
+`uv run ruff check .`, `uv run pytest`, `uv run forecast-bot ledger verify` and `node scripts/check-quality-manual.mjs`. CI runs the same on every pull request, and also compares the ledger with the base branch's copy.
 
 ## Krish canon
 

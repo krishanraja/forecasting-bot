@@ -11,8 +11,8 @@ A public forecasting bot. Every forecast it makes is dated, written to an append
 1. **Research.** For each question the bot reads public pages only (`src/forecast_bot/research.py`; today that is Wikipedia, which is not yet enough: see [NOW.md](NOW.md)). No source, no forecast.
 2. **Model.** One prompt goes through one door, `ModelClient` (`src/forecast_bot/model_client.py`). The bot holds no provider key.
 3. **Guardrails.** The probability is clipped to 0.02 to 0.98, and a run stops at its question cap and its cost cap (`src/forecast_bot/guardrails.py`).
-4. **Ledger first.** The forecast is appended to the ledger (`ledger/README.md`) before anything is posted. A posted forecast is never rewritten.
-5. **Score.** `forecast-bot score` gives the Brier score against always saying 0.5 and against the platform's own number, with a seeded interval, and says "too few resolved questions" under 30.
+4. **Ledger first.** The forecast is appended to the ledger (`ledger/README.md`) before anything is posted. A posted forecast is never rewritten. The ledger's chain is checked within the file, and every pull request is checked against the base branch's copy, which must be the exact start of the new one.
+5. **Score.** `forecast-bot score` gives the Brier score against always saying 0.5 and against the platform's own number (on Metaculus the community prediction when the forecast was made; on ForecastBench the market's value about 10 days earlier, which the model is also shown), with a seeded interval, and says "too few resolved questions" under 30.
 
 ## Run it
 
@@ -34,7 +34,7 @@ A real post, or a forecast set under Krish's organisation's name, needs both:
 - the `dry_run` box unticked on that one run of the workflow, and
 - the repository variable `ALLOW_REAL_SUBMISSION` set to `yes`, which only Krish sets. It is absent by default.
 
-Either one missing means a dry run. A fixture model's forecasts are refused even with both. `tests/test_guardrails.py`, `tests/test_cli.py` and `tests/test_repository_walls.py` hold this.
+Either one missing means a dry run. A fixture model's forecasts are refused even with both. A real run is also refused outside the workflow, from any branch but the default one, and while an earlier real run's ledger lines are waiting to merge. `tests/test_guardrails.py`, `tests/test_cli.py` and `tests/test_repository_walls.py` hold this.
 
 ## What is built on
 

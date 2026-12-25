@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import config, forecastbench, scorer
+from . import config, forecastbench, pending, scorer
 from .guardrails import GuardrailError, RunBudget, submission_allowed
 from .ledger import Ledger, LedgerError, utc_now
 from .model_client import FixtureModelClient, FleetRouteModelClient, ModelClient, ModelError
@@ -57,6 +57,16 @@ def _decide(args: argparse.Namespace, env: Mapping[str, str], model: ModelClient
     submit = submission_allowed(dry_run=args.dry_run, env=env, model_is_fixture=model.is_fixture)
     if submit and args.research == "fixture":
         raise GuardrailError("forecasts made from fixture research are never submitted")
+    if submit:
+        if args.ledger not in (None, DEFAULT_LEDGER):
+            raise GuardrailError(f"a real run writes {DEFAULT_LEDGER} and no other file")
+        checked = pending.refuse_if_pending(
+            Path.cwd(),
+            default_branch=env.get("DEFAULT_BRANCH", ""),
+            current_branch=env.get("GITHUB_REF_NAME", ""),
+            ledger_path=DEFAULT_LEDGER,
+        )
+        print(f"Ledger: on the default branch, which has not moved; {checked} earlier run branches, all merged.")
     print(f"Mode: {'REAL SUBMISSION' if submit else 'dry run, nothing is posted'}. Model: {model.model_name}.")
     return submit
 
@@ -97,13 +107,23 @@ def cmd_metaculus(args: argparse.Namespace, env: Mapping[str, str]) -> int:
             print(f"{'POSTED' if submit else 'DRY RUN'} {report.question.page_url}: {report.prediction:.2f}")
     for line in bot.skipped:
         print(f"SKIPPED {line}")
+    for line in bot.no_source:
+        print(f"NO SOURCE {line}: no forecast is made without a research source")
+    for line in bot.warnings:
+        print(f"WARNING {line}")
+    forecast = len(reports) - len(failed)
+    other_failures = len(failed) - len(bot.no_source)
     print(
-        f"Questions read {len(questions)}, forecast {len(reports) - len(failed)}, failed {len(failed)}, "
-        f"skipped {len(bot.skipped)}. Model calls {budget.model_calls}, counted cost {budget.cost_usd:.4f} USD "
-        f"of {budget.max_cost_usd:.2f}."
+        f"Questions read {len(questions)}, forecast {forecast}, refused for no source {len(bot.no_source)}, "
+        f"failed for another reason {other_failures}, skipped {len(bot.skipped)}. Model calls {budget.model_calls}, "
+        f"counted cost {budget.cost_usd:.4f} USD of {budget.max_cost_usd:.2f}."
     )
-    # A run that read questions and forecast none is a failure, whatever the exit of each part.
-    return 1 if failed or (questions and len(reports) == len(failed)) else 0
+    if budget.closed_reason:
+        print(f"STOPPED EARLY: {budget.closed_reason}.")
+    print(f"Ledger {bot.ledger_path}: head {bot.ledger_head()}.")
+    # A question refused for want of a source is the guardrail working; the run says so and is not marked failed
+    # for it. Any other failure, or a run that read questions and forecast none, is a failure.
+    return 1 if other_failures > 0 or (questions and forecast == 0) else 0
 
 
 def cmd_fb_build(args: argparse.Namespace, env: Mapping[str, str]) -> int:
@@ -134,6 +154,15 @@ def cmd_fb_build(args: argparse.Namespace, env: Mapping[str, str]) -> int:
     for label, (covered, requested) in forecastbench.coverage(question_set, forecasts).items():
         print(f"Coverage, {label} questions: {covered} of {requested}.")
     print(f"Model calls {budget.model_calls}, counted cost {budget.cost_usd:.4f} USD of {budget.max_cost_usd:.2f}.")
+    if budget.closed_reason:
+        print(f"STOPPED EARLY: {budget.closed_reason}.")
+    ledger = ledger_for(args, submit)
+    print(f"Ledger {ledger.path}: head {ledger.head()}.")
+    if submit and anonymous is not None:
+        print(
+            "Anonymous set: ForecastBench does not show it on the website leaderboard, does not treat it as "
+            "official, and cannot attach it to a named set later. The model name must not be one used in public."
+        )
     name, forecast_set = forecastbench.build_forecast_set(
         question_set,
         forecasts,
@@ -184,7 +213,38 @@ def cmd_fb_mark_posted(args: argparse.Namespace, env: Mapping[str, str]) -> int:
 
 
 def cmd_ledger_verify(args: argparse.Namespace, env: Mapping[str, str]) -> int:
-    print(f"Ledger {args.ledger}: {Ledger(args.ledger).verify()} lines, chain intact.")
+    ledger = Ledger(args.ledger)
+    print(f"Ledger {args.ledger}: {ledger.verify()} lines, chain consistent, head {ledger.head()}.")
+    print("This checks the file against itself only. `ledger check-append` checks it against an earlier copy.")
+    return 0
+
+
+def cmd_ledger_check_append(args: argparse.Namespace, env: Mapping[str, str]) -> int:
+    added = Ledger(args.ledger).check_extends(args.base)
+    print(f"Ledger {args.ledger} starts with {args.base}, byte for byte, and adds {added} lines.")
+    return 0
+
+
+def cmd_ledger_mark_posted(args: argparse.Namespace, env: Mapping[str, str]) -> int:
+    """For a forecast a person has SEEN on the platform that has no posted line. Never run on a guess."""
+    ledger = Ledger(args.ledger)
+    matches = [
+        record
+        for record in ledger.forecasts(dry_run=False)
+        if record["platform"] == args.platform
+        and record["question_id"] == args.question_id
+        and record["resolution_date"] is None
+    ]
+    if not matches:
+        raise LedgerError(f"no real forecast for {args.platform} question {args.question_id} is in the ledger")
+    record = matches[-1]
+    if abs(record["probability"] - args.probability) > 0.005:
+        raise LedgerError(
+            f"the ledger's latest forecast for this question is {record['probability']}, not {args.probability}. "
+            "Read the number on the platform again; nothing was marked"
+        )
+    ledger.append_posted(record["entry_id"], posted_at=args.posted_at, via=f"{args.platform}-seen-by-hand")
+    print(f"Marked {args.platform} question {args.question_id} ({record['probability']}) posted at {args.posted_at}.")
     return 0
 
 
@@ -248,9 +308,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     ledger = commands.add_parser("ledger", help="the append-only ledger")
     ledger_commands = ledger.add_subparsers(dest="ledger_command", required=True)
-    verify = ledger_commands.add_parser("verify", help="fail if any line was changed, removed or reordered")
+    verify = ledger_commands.add_parser("verify", help="check the chain and each line's rules, within this file")
     verify.add_argument("--ledger", default=DEFAULT_LEDGER)
     verify.set_defaults(run=cmd_ledger_verify)
+    check = ledger_commands.add_parser("check-append", help="fail unless an earlier copy is the exact start of this")
+    check.add_argument("--base", required=True, help="the earlier copy, such as the default branch's file")
+    check.add_argument("--ledger", default=DEFAULT_LEDGER)
+    check.set_defaults(run=cmd_ledger_check_append)
+    posted = ledger_commands.add_parser("mark-posted", help="record a forecast seen on Metaculus as posted")
+    posted.add_argument("--platform", choices=["metaculus"], default="metaculus")
+    posted.add_argument("--question-id", required=True)
+    posted.add_argument("--probability", type=float, required=True, help="as the platform shows it, like 0.30")
+    posted.add_argument("--posted-at", required=True, help="UTC time, like 2027-01-03T18:00:00Z")
+    posted.add_argument("--ledger", default=DEFAULT_LEDGER)
+    posted.set_defaults(run=cmd_ledger_mark_posted)
 
     score = commands.add_parser("score", help="Brier score against the baselines, with a seeded interval")
     score.add_argument("--ledger", default=DEFAULT_LEDGER)

@@ -5,6 +5,8 @@ name: ForecastBench build
 # Krish's own step, by hand, after he has read the file (docs/RUNBOOK.md).
 # A set under his organisation's name is built only with BOTH: the dry_run box unticked for this run, AND
 # the repository variable ALLOW_REAL_SUBMISSION set to "yes", which only Krish sets.
+# A real build is also refused unless it starts from the default branch and no earlier run's ledger lines are
+# still waiting in a ledger/run-* branch (src/forecast_bot/pending.py), so the ledger cannot fork.
 
 on:
   workflow_dispatch:
@@ -22,6 +24,11 @@ on:
         type: choice
         options: [fixture, fleet]
         default: fixture
+      research:
+        description: "fixture proves the pipe in a minute; wikipedia is live, slow (hours for a full set) and is required for a real build"
+        type: choice
+        options: [fixture, wikipedia]
+        default: fixture
       max_questions:
         description: "Most questions this run may forecast (a full set needs about 500)"
         type: string
@@ -29,7 +36,7 @@ on:
       max_cost_usd:
         description: "Most this run may spend on model calls, in US dollars"
         type: string
-        default: "0.50"
+        default: "0.25"
       organization:
         description: "Real run only: the organisation name ForecastBench registered"
         type: string
@@ -59,13 +66,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: forecastbench-build
+  # One group for both workflows: two runs never write the ledger at the same time.
+  group: forecast-run
   cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 300 # live research on a full set is one request a second, about 500 questions
     steps:
       - uses: actions/checkout@v4
         with:
@@ -94,6 +102,7 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
           QUESTION_SET: ${{ inputs.question_set }}
           MODEL_ROUTE: ${{ inputs.model_route }}
+          RESEARCH: ${{ inputs.research }}
           MAX_QUESTIONS: ${{ inputs.max_questions }}
           MAX_COST_USD: ${{ inputs.max_cost_usd }}
           ORGANIZATION: ${{ inputs.organization }}
@@ -103,6 +112,7 @@ jobs:
           NUMBER: ${{ inputs.number }}
           ANONYMOUS_NUMBER: ${{ inputs.anonymous_number }}
           ALLOW_REAL_SUBMISSION: ${{ vars.ALLOW_REAL_SUBMISSION }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           CONTROL_CENTER_URL: ${{ vars.CONTROL_CENTER_URL }}
           FORECAST_BOT_FLEET_CALLER: ${{ vars.FORECAST_BOT_FLEET_CALLER }}
           FORECAST_BOT_FLEET_MODEL: ${{ vars.FORECAST_BOT_FLEET_MODEL }}
@@ -110,7 +120,7 @@ jobs:
           FORECAST_BOT_FLEET_BEARER: ${{ secrets.FORECAST_BOT_FLEET_BEARER }}
         run: |
           set -- --question-set "out/question-sets/$QUESTION_SET" --dry-run "$DRY_RUN" \
-            --model-route "$MODEL_ROUTE" --max-questions "$MAX_QUESTIONS" --max-cost-usd "$MAX_COST_USD" \
+            --model-route "$MODEL_ROUTE" --research "$RESEARCH" --max-questions "$MAX_QUESTIONS" --max-cost-usd "$MAX_COST_USD" \
             --organization "$ORGANIZATION" --model-organization "$MODEL_ORGANIZATION" \
             --model-name "$MODEL_NAME" --confirm-model-name "$CONFIRM_MODEL_NAME" --number "$NUMBER"
           if [ -n "$ANONYMOUS_NUMBER" ]; then set -- "$@" --anonymous-number "$ANONYMOUS_NUMBER"; fi
@@ -138,6 +148,9 @@ jobs:
       pull-requests: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The default branch as it is now, not as it was when the run started.
+          ref: ${{ github.event.repository.default_branch }}
       - uses: actions/download-artifact@v4
         with:
           name: forecastbench-${{ github.run_id }}
@@ -156,6 +169,10 @@ jobs:
         run: |
           found="$(find artifact -name forecasts.jsonl | head -n 1)"
           if [ -z "$found" ]; then echo "No real forecast was written. Nothing to record."; exit 0; fi
+          # Append-only, checked here because CI does not start by itself on a pull request that a workflow
+          # opens: the default branch's ledger must be, byte for byte, the start of this run's ledger.
+          # If this fails, nothing is pushed. The run's lines stay in its artifact; see docs/RUNBOOK.md.
+          uv run forecast-bot ledger check-append --base ledger/forecasts.jsonl --ledger "$found"
           mkdir -p ledger
           cp "$found" ledger/forecasts.jsonl
           uv run forecast-bot ledger verify
@@ -166,4 +183,4 @@ jobs:
           git add ledger/forecasts.jsonl
           git commit -m "Record the forecasts of ForecastBench build $RUN_ID in the ledger"
           git push origin "ledger/run-$RUN_ID"
-          gh pr create --title "Ledger: ForecastBench build $RUN_ID" --body "The forecasts this build made for submission, appended to the ledger. They are not marked posted until the upload is recorded by hand."
+          gh pr create --title "Ledger: ForecastBench build $RUN_ID" --body "The forecasts this build made for submission, appended to the ledger. They are not marked posted until the upload is recorded by hand. The record job checked, before it pushed, that the default branch's ledger is the exact start of this file. CI does not start by itself on a pull request opened by a workflow: close and reopen this pull request to run it. Until this merges, the next real run is refused."

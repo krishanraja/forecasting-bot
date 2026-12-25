@@ -1,10 +1,16 @@
 """Scores the ledger against outcomes.
 
 Brier score: the squared miss between the probability and what happened (0 or 1). Lower is better; always
-saying 0.5 scores 0.25. The bot is compared with two baselines on exactly the same questions:
+saying 0.5 scores 0.25. The bot is compared with baselines on exactly the same questions:
 
-  always-0.5   the forecaster who knows nothing;
-  community    the platform's own number at forecast time, where the platform showed one.
+  always 0.5        the forecaster who knows nothing. Given for everything, and again for ForecastBench market
+                    questions and ForecastBench dataset questions apart, because they are different tests.
+  community         Metaculus only: the community prediction Metaculus showed when the forecast was made.
+  value at freeze   ForecastBench market questions only: the market's value when the question set was frozen,
+                    about 10 days before the forecast due date. It is NOT a price at forecast time. The model
+                    is shown this same value in its prompt, so a bot that repeats it beats always 0.5 on market
+                    questions with no foresight at all. Beating always 0.5 on market questions therefore proves
+                    little; the comparisons that carry weight are this one and the dataset questions.
 
 The interval is a seeded paired bootstrap on the difference in mean Brier (bot minus baseline; below zero means
 the bot did better). Each draw resamples whole questions, so the several dated forecasts of one ForecastBench
@@ -27,6 +33,14 @@ from . import config
 from .ledger import Key, Ledger
 
 TOO_FEW = "too few resolved questions"
+FORECASTBENCH = "forecastbench"
+ALWAYS_HALF = "always 0.5"
+COMMUNITY = "community prediction"  # Metaculus, at the moment the forecast was made
+FREEZE_VALUE = "market value at freeze, about 10 days before the due date (ForecastBench market questions)"
+FREEZE_NOTE = (
+    "Note: the value at freeze is shown to the model in its prompt. Beating always 0.5 on ForecastBench market "
+    "questions can be done by repeating it, and shows no foresight."
+)
 
 
 def brier(p: float, outcome: int) -> float:
@@ -173,24 +187,36 @@ def score_ledger(
     else:
         forecasts = ledger.posted_forecasts()
     half: list[Scored] = []
+    fb_market: list[Scored] = []
+    fb_dataset: list[Scored] = []
     community: list[Scored] = []
+    freeze: list[Scored] = []
     for record in forecasts:
         key: Key = (record["platform"], record["question_id"], record["resolution_date"])
         if key not in outcomes:
             continue
         cluster = f"{record['platform']}:{record['question_id']}"
-        half.append(Scored(cluster, record["probability"], 0.5, outcomes[key]))
+        against_half = Scored(cluster, record["probability"], 0.5, outcomes[key])
+        half.append(against_half)
+        is_forecastbench = record["platform"] == FORECASTBENCH
+        if is_forecastbench:
+            (fb_market if record["resolution_date"] is None else fb_dataset).append(against_half)
         if record.get("community_prediction") is not None:
-            community.append(Scored(cluster, record["probability"], record["community_prediction"], outcomes[key]))
+            row = Scored(cluster, record["probability"], record["community_prediction"], outcomes[key])
+            (freeze if is_forecastbench else community).append(row)
     floor = config.MIN_RESOLVED_TO_SCORE if minimum is None else minimum
+    comparisons = [compare(half, ALWAYS_HALF, minimum=floor), compare(community, COMMUNITY, minimum=floor)]
+    if any(record["platform"] == FORECASTBENCH for record in forecasts):
+        comparisons += [
+            compare(fb_market, f"{ALWAYS_HALF}, ForecastBench market questions", minimum=floor),
+            compare(fb_dataset, f"{ALWAYS_HALF}, ForecastBench dataset questions", minimum=floor),
+            compare(freeze, FREEZE_VALUE, minimum=floor),
+        ]
     return {
         "scope": "practice: dry-run forecasts included" if include_dry_run else "posted forecasts only",
         "forecasts_in_scope": len(forecasts),
         "unresolved": len(forecasts) - len(half),
-        "comparisons": [
-            compare(half, "always 0.5", minimum=floor),
-            compare(community, "community prediction", minimum=floor),
-        ],
+        "comparisons": comparisons,
     }
 
 
@@ -205,4 +231,6 @@ def render(result: dict[str, Any]) -> str:
             f"questions ({c.resolved_forecasts} forecasts). Difference {c.difference:+.4f}, {c.level:.0%} interval "
             f"{c.lower:+.4f} to {c.upper:+.4f} ({c.iterations} seeded draws). {c.verdict[0].upper()}{c.verdict[1:]}."
         )
+    if any(c.baseline == FREEZE_VALUE for c in result["comparisons"]):
+        lines.append(FREEZE_NOTE)
     return "\n".join(lines)

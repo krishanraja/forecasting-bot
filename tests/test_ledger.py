@@ -154,3 +154,63 @@ def test_the_ledger_refuses_a_probability_outside_the_band(tmp_path, p):
 
 def test_an_empty_or_missing_ledger_verifies_as_zero_lines(tmp_path):
     assert Ledger(tmp_path / "missing.jsonl").verify() == 0
+
+
+def _six_lines(path):
+    ledger = Ledger(path)
+    for name in ("a", "b", "c"):
+        record = ledger.append_forecast(entry(question_id=name))
+        ledger.append_posted(record["entry_id"], posted_at="2026-12-25T00:00:02Z", via="test")
+    return ledger
+
+
+def test_cutting_lines_off_the_end_passes_verify_but_fails_the_append_check(tmp_path):
+    base = tmp_path / "base.jsonl"
+    _six_lines(base)
+    cut = tmp_path / "cut.jsonl"
+    cut.write_text("".join(base.read_text().splitlines(keepends=True)[:4]))
+    assert Ledger(cut).verify() == 4, "the chain alone does not see a missing tail; that is why check_extends exists"
+    with pytest.raises(LedgerError, match="shorter than the earlier copy"):
+        Ledger(cut).check_extends(base)
+
+
+def test_a_ledger_rebuilt_with_a_fresh_chain_passes_verify_but_fails_the_append_check(tmp_path):
+    base = tmp_path / "base.jsonl"
+    _six_lines(base)
+    rebuilt = Ledger(tmp_path / "rebuilt.jsonl")
+    for name in ("a", "b", "c"):
+        record = rebuilt.append_forecast(entry(question_id=name, probability=0.9 if name == "a" else 0.4))
+        rebuilt.append_posted(record["entry_id"], posted_at="2026-12-25T00:00:02Z", via="test")
+    assert rebuilt.verify() == 6
+    with pytest.raises(LedgerError, match="an earlier line was changed"):
+        rebuilt.check_extends(base)
+
+
+def test_a_ledger_that_only_grew_passes_the_append_check_and_counts_what_was_added(tmp_path):
+    base = tmp_path / "base.jsonl"
+    _six_lines(base)
+    grown = tmp_path / "grown.jsonl"
+    grown.write_bytes(base.read_bytes())
+    Ledger(grown).append_forecast(entry(question_id="d"))
+    assert Ledger(grown).check_extends(base) == 1
+    assert Ledger(grown).check_extends(grown) == 0
+    assert Ledger(grown).check_extends(tmp_path / "no-such-file.jsonl") == 7, "no earlier copy is an empty ledger"
+
+
+def test_an_append_check_still_runs_the_chain_check(tmp_path):
+    base = tmp_path / "base.jsonl"
+    _six_lines(base)
+    grown = tmp_path / "grown.jsonl"
+    grown.write_bytes(base.read_bytes() + b'{"kind":"forecast"}\n')
+    with pytest.raises(LedgerError):
+        Ledger(grown).check_extends(base)
+
+
+def test_the_head_is_the_hash_of_the_last_line(tmp_path):
+    ledger = Ledger(tmp_path / "l.jsonl")
+    assert ledger.head() == "0" * 64
+    first = ledger.append_forecast(entry())
+    second = ledger.append_forecast(entry(question_id="q2"))
+    assert second["prev"] != first["prev"] and ledger.head() != second["prev"] and len(ledger.head()) == 64
+    third = ledger.append_forecast(entry(question_id="q3"))
+    assert third["prev"] != ledger.head()

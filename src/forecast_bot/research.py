@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -128,6 +129,9 @@ class WikipediaResearch:
         self._clock = clock
         self._pause = pause
         self._asked_before = False
+        # The Metaculus bot researches its questions at once, each on its own thread. One request at a time,
+        # with the pause between them, or the spacing does not hold and Wikipedia answers 429.
+        self._lock = threading.Lock()
 
     def url_for(self, query: str) -> str:
         params = {
@@ -156,10 +160,11 @@ class WikipediaResearch:
     def _search(self, query: str) -> list[Source]:
         url = self.url_for(query)
         assert_public(url)
-        if self._asked_before:
-            self._pause(SECONDS_BETWEEN_REQUESTS)
-        self._asked_before = True
-        body = self._fetch(url)
+        with self._lock:
+            if self._asked_before:
+                self._pause(SECONDS_BETWEEN_REQUESTS)
+            self._asked_before = True
+            body = self._fetch(url)
         try:
             payload = json.loads(body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as error:

@@ -69,6 +69,7 @@ def test_the_run_gets_the_variable_from_the_repository_and_the_record_job_needs_
     assert document["permissions"] == {"contents": "read"}
     first = next(job for key, job in document["jobs"].items() if key != "record")
     assert "permissions" not in first, "the job that holds the secrets must not be able to write"
+    assert "secrets." not in yaml.safe_dump(document["jobs"]["record"]), "the job that can write holds no secret"
 
 
 @pytest.mark.parametrize("name", DISPATCH_ONLY)
@@ -116,3 +117,59 @@ def test_the_north_star_is_a_proposal_and_says_who_sets_it():
     text = (REPO / "docs" / "NORTH_STAR.md").read_text("utf-8")
     assert "PROPOSAL" in text.splitlines()[0] or "PROPOSAL" in text.splitlines()[2]
     assert "Only Krish sets it" in text
+
+
+def test_ci_compares_the_ledger_with_the_base_branch_not_only_with_itself():
+    document, _ = load("ci.yml")
+    steps = document["jobs"]["verify"]["steps"]
+    assert steps[0]["with"]["fetch-depth"] == 0, "the base branch must be there to compare with"
+    step = next(s for s in steps if s.get("name") == "The ledger only grows")
+    assert step["env"] == {"BASE_REF": "${{ github.base_ref }}"}
+    assert 'git rev-parse --verify --quiet "origin/$BASE_REF^{commit}"' in step["run"], "no base branch must fail"
+    assert 'git show "origin/$BASE_REF:ledger/forecasts.jsonl"' in step["run"]
+    assert "forecast-bot ledger check-append --base" in step["run"]
+
+
+@pytest.mark.parametrize("name", DISPATCH_ONLY)
+def test_the_record_job_checks_append_only_against_the_live_default_branch_before_it_pushes(name):
+    document, _ = load(name)
+    steps = document["jobs"]["record"]["steps"]
+    assert steps[0]["with"]["ref"] == "${{ github.event.repository.default_branch }}"
+    script = steps[-1]["run"]
+    check = script.index('forecast-bot ledger check-append --base ledger/forecasts.jsonl --ledger "$found"')
+    assert check < script.index("cp ") < script.index("git push"), "check first, then copy, then push"
+    assert "CI fails if any earlier line changed" not in script, "CI does not run on a workflow's own pull request"
+    assert "close and reopen this pull request" in script
+
+
+def test_both_workflows_share_one_queue_and_pass_the_default_branch_to_the_run():
+    groups = set()
+    for name in DISPATCH_ONLY:
+        document, _ = load(name)
+        groups.add(document["concurrency"]["group"])
+        assert document["concurrency"]["cancel-in-progress"] is False
+        first = next(job for key, job in document["jobs"].items() if key != "record")
+        run_step = next(s for s in first["steps"] if "ALLOW_REAL_SUBMISSION" in s.get("env", {}))
+        assert run_step["env"]["DEFAULT_BRANCH"] == "${{ github.event.repository.default_branch }}"
+    assert len(groups) == 1, "two real runs at once would both extend the same last ledger line"
+
+
+def test_the_forecastbench_dry_run_defaults_to_fixture_research_and_passes_the_choice_on():
+    document, triggers = load("forecastbench-build.yml")
+    research = triggers["workflow_dispatch"]["inputs"]["research"]
+    assert research["default"] == "fixture" and research["options"] == ["fixture", "wikipedia"]
+    build = next(s for s in document["jobs"]["build"]["steps"] if s.get("name") == "Forecast and build")
+    assert build["env"]["RESEARCH"] == "${{ inputs.research }}" and '--research "$RESEARCH"' in build["run"]
+
+
+def test_the_default_cost_caps_are_small():
+    for name in DISPATCH_ONLY:
+        _, triggers = load(name)
+        assert float(triggers["workflow_dispatch"]["inputs"]["max_cost_usd"]["default"]) <= 0.25
+
+
+def test_the_docs_do_not_claim_the_chain_alone_catches_a_rewrite():
+    for name, text in tracked_text():
+        if name.endswith(".md") and not name.startswith(("docs/history/", "now-notes/")):
+            assert "CI fails if any earlier line changed" not in text, name
+            assert "so changing, removing or reordering a line breaks the chain" not in text, name

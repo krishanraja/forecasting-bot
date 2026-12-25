@@ -20,6 +20,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0 # the base branch is needed, to compare its ledger with this one
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -30,6 +31,19 @@ jobs:
       - run: uv run ruff check .
       - run: uv run pytest
       - run: uv run forecast-bot ledger verify
+      - name: The ledger only grows
+        # The chain check above is within one file, so it passes a ledger with its last lines cut off or
+        # one rebuilt from scratch. This step is the append-only check: the base branch's ledger must be,
+        # byte for byte, the start of this pull request's ledger. A missing base branch fails the step.
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git rev-parse --verify --quiet "origin/$BASE_REF^{commit}" > /dev/null
+          mkdir -p "$RUNNER_TEMP/base"
+          if git cat-file -e "origin/$BASE_REF:ledger/forecasts.jsonl" 2> /dev/null; then
+            git show "origin/$BASE_REF:ledger/forecasts.jsonl" > "$RUNNER_TEMP/base/forecasts.jsonl"
+          fi
+          uv run forecast-bot ledger check-append --base "$RUNNER_TEMP/base/forecasts.jsonl"
       - uses: actions/setup-node@v4
         with:
           node-version: "22"

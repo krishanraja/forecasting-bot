@@ -1,0 +1,1 @@
+{ "ok": true, "model": "provider/example-cheap-model", "text": "Reasons.\nProbability: 40%", "usage": { "input_tokens": 0, "output_tokens": 0 }, "cost_usd": 0.002 }

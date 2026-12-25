@@ -138,3 +138,52 @@ def test_an_outcome_needs_its_public_source(tmp_path):
         load_resolutions(path)
     path.write_text(json.dumps({"platform": "metaculus", "question_id": 1, "outcome": 1, "source_url": "u"}) + "\n")
     assert load_resolutions(path) == {("metaculus", "1", None): 1}
+
+
+def _forecastbench_ledger(tmp_path, n):
+    ledger = Ledger(tmp_path / "fb.jsonl")
+    for i in range(n):
+        market = i % 4 == 0
+        record = ledger.append_forecast(
+            ForecastEntry(
+                platform="forecastbench",
+                question_id=f"src:{i}",
+                resolution_date=None if market else "2027-01-20",
+                question_text_sha256="h",
+                probability=0.8,
+                model="m",
+                sources=[SOURCE],
+                created_at="2026-12-25T00:00:00Z",
+                method_version=config.METHOD_VERSION,
+                dry_run=False,
+                run_id="r",
+                community_prediction=0.8 if market else None,
+            )
+        )
+        ledger.append_posted(record["entry_id"], posted_at="2026-12-25T00:00:01Z", via="test")
+    return ledger
+
+
+def test_forecastbench_market_and_dataset_questions_are_scored_apart_and_the_freeze_value_is_named(tmp_path):
+    ledger = _forecastbench_ledger(tmp_path, 160)
+    outcomes = {("forecastbench", f"src:{i}", None if i % 4 == 0 else "2027-01-20"): 1 for i in range(160)}
+    result = score_ledger(ledger, outcomes)
+    by_name = {c.baseline: c for c in result["comparisons"]}
+    assert by_name["always 0.5"].resolved_questions == 160
+    assert by_name["always 0.5, ForecastBench market questions"].resolved_questions == 40
+    assert by_name["always 0.5, ForecastBench dataset questions"].resolved_questions == 120
+    assert by_name["community prediction"].resolved_questions == 0, "a freeze value is not a community prediction"
+    freeze = next(c for name, c in by_name.items() if name.startswith("market value at freeze"))
+    assert "10 days before the due date" in freeze.baseline
+    # The bot repeated the freeze value: it beats always 0.5 on market questions and is no better than the market.
+    assert by_name["always 0.5, ForecastBench market questions"].verdict.startswith("better than")
+    assert freeze.difference == 0 and freeze.verdict.startswith("not distinguishable")
+    text = render(result)
+    assert "shows no foresight" in text and "at forecast time" not in text
+
+
+def test_a_metaculus_only_ledger_is_not_given_forecastbench_lines(tmp_path):
+    ledger = _ledger(tmp_path, 4)
+    result = score_ledger(ledger, {})
+    assert [c.baseline for c in result["comparisons"]] == ["always 0.5", "community prediction"]
+    assert "freeze" not in render(result)

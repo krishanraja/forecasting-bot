@@ -7,7 +7,7 @@ import pytest
 from forecast_bot import forecastbench as fb
 from forecast_bot.guardrails import CoverageError, RunBudget
 from forecast_bot.ledger import Ledger
-from forecast_bot.model_client import FixtureModelClient
+from forecast_bot.model_client import FixtureModelClient, ModelCapReachedError, ModelReply
 from forecast_bot.research import FixtureResearch, Source
 
 SOURCE = Source("https://en.wikipedia.org/wiki/Example", "Example", "2026-12-25T00:00:00Z")
@@ -260,3 +260,50 @@ def test_a_round_takes_three_sets_and_one_under_the_organisations_name():
         )
     with pytest.raises(fb.FormatError, match="number must be 1 to 3"):
         fb.build_forecast_set(None, [], organization="o", model="m", model_organization="o", number=4)
+
+
+def test_a_capped_route_ends_the_round_instead_of_being_asked_for_every_question(question_set_payload, tmp_path):
+    class CappedAfterTwo(FixtureModelClient):
+        calls = 0
+
+        def complete(self, prompt):
+            type(self).calls += 1
+            if type(self).calls > 2:
+                raise ModelCapReachedError("the fleet route answered HTTP 429")
+            return super().complete(prompt)
+
+    qs = fb.parse_question_set(question_set_payload)
+    budget = RunBudget(max_questions=600, max_cost_usd=1.0)
+    forecasts, problems, _ = forecast(qs, tmp_path, model=CappedAfterTwo(reply), budget=budget)
+    assert CappedAfterTwo.calls == 3, "40 questions, and the route is asked once after its cap answer, not 38 times"
+    assert len(problems) == 1 and problems[0].startswith("stopped at ") and "429" in problems[0]
+    assert budget.closed_reason
+    with pytest.raises(CoverageError):
+        build(qs, forecasts)
+
+
+def test_the_ledger_names_the_model_that_answered(question_set_payload, tmp_path):
+    class Rerouted(FixtureModelClient):
+        def complete(self, prompt):
+            return ModelReply(text=reply(prompt), model="provider/the-one-that-answered", cost_usd=0.0)
+
+    qs = fb.parse_question_set(question_set_payload)
+    _, _, ledger = forecast(qs, tmp_path, model=Rerouted(reply, model_name="the-one-asked-for"))
+    assert {r["model"] for r in ledger.records()} == {"provider/the-one-that-answered"}
+
+
+def test_an_anonymous_set_may_not_name_the_organisation_in_its_model_field(question_set_payload, tmp_path):
+    qs = fb.parse_question_set(question_set_payload)
+    forecasts, _, _ = forecast(qs, tmp_path)
+    with pytest.raises(fb.FormatError, match="must not contain the organisation"):
+        build(qs, forecasts, anonymous_number=7, organization="Test Org", model="Test Org forecaster v1")
+    name, forecast_set = build(qs, forecasts, anonymous_number=7, organization="Test Org", model="plain v1")
+    assert name == "2026-12-20.anonymous-7.1.json" and forecast_set["organization"] == "Anonymous 7"
+
+
+def test_the_freeze_value_is_recorded_for_market_questions_only(question_set_payload, tmp_path):
+    qs = fb.parse_question_set(question_set_payload)
+    _, _, ledger = forecast(qs, tmp_path)
+    for record in ledger.records():
+        if record["resolution_date"] is not None:
+            assert record["community_prediction"] is None

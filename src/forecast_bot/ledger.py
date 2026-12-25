@@ -1,7 +1,15 @@
 """The ledger: one JSON object per line, appended and never rewritten.
 
 Format `forecast-ledger/1`. Every line carries `prev`, the sha256 of the line before it (64 zeros for the first),
-so a changed, removed or reordered line breaks the chain and `verify` fails. Two kinds of line:
+so a line changed, removed from the middle or reordered by hand breaks the chain and `verify` fails.
+
+What the chain does NOT catch on its own: lines cut from the end, or a whole file rebuilt with a fresh chain.
+The chain is only self-consistent. What anchors it is the copy on the default branch: `check_extends` fails
+unless the earlier copy is, byte for byte, the start of the new one. CI runs it on every pull request and the
+workflows run it before they propose new lines. The other anchors are the head hash each run prints in its
+public log, and the platform's own record of what was posted and when.
+
+Two kinds of line:
 
   forecast  what the bot would say: written BEFORE anything is posted, in a dry run too.
             platform, question_id, resolution_date (ForecastBench dataset questions, otherwise null),
@@ -122,6 +130,32 @@ class Ledger:
                 raise LedgerError(f"line {number} has unknown kind {kind!r}")
             prev = sha256_text(line)
         return len(lines)
+
+    def head(self) -> str:
+        """The sha256 of the last line, or 64 zeros for an empty ledger. Printed by each run as a public anchor."""
+        lines = self._lines()
+        return sha256_text(lines[-1]) if lines else GENESIS
+
+    def check_extends(self, base: str | Path) -> int:
+        """Fail unless the file at `base` is, byte for byte, the start of this ledger. Returns the lines added.
+
+        This is the append-only check. `verify` alone passes a ledger whose last lines were cut off, or one
+        rebuilt from scratch with a fresh chain; this does not. A base that does not exist is an empty ledger.
+        """
+        base_path = Path(base)
+        old = base_path.read_bytes() if base_path.exists() else b""
+        new = self.path.read_bytes() if self.path.exists() else b""
+        if len(new) < len(old):
+            raise LedgerError(
+                f"the ledger is shorter than the earlier copy ({len(new)} bytes against {len(old)}); lines were removed"
+            )
+        if new[: len(old)] != old:
+            raise LedgerError("the ledger does not start with the earlier copy; an earlier line was changed")
+        added = new[len(old) :]
+        if old and not old.endswith(b"\n"):
+            raise LedgerError("the earlier copy does not end with a newline, so it cannot be extended cleanly")
+        self.verify()
+        return added.count(b"\n")
 
     def _stamp(self) -> tuple[int, int]:
         if not self.path.exists():

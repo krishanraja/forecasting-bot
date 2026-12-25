@@ -24,16 +24,16 @@
 - **Bad.** None seen. The risk is a later change that adds a `schedule:` or a default of false.
 - **Check.** Blocks the merge: `uv run pytest` runs `tests/test_repository_walls.py` (each workflow starts by hand only, `dry_run` defaults to true, the job holding secrets cannot write, inputs never reach a shell by pasting), `tests/test_guardrails.py` and `tests/test_cli.py`. They read the workflow files; they cannot see the repository's variables or who may set them.
 - **Judge.** Krish, reading `Mode:` on the first line of each run's log.
-- **Last result.** 25 December: 22 planted faults, among them a schedule, a default of false and an ungated record job, each failed a test. No workflow has run on GitHub.
-- **Raise it.** After the first dry run on GitHub, confirm the bot account shows no forecast, and write that here.
+- **Last result.** 25 December: an independent reviewer planted 44 faults, one at a time; 39 failed a test, among them a schedule, a default of false and a hard-coded variable. Which 5 survived did not reach the repair session, so they are not yet tests. No workflow has run on GitHub.
+- **Raise it.** Get the list of the 5 planted faults that survived and write a failing test for each. After the first dry run on GitHub, confirm the bot account shows no forecast, and write that here.
 - **Stop when.** Never. This is the wall.
 
 ### The ledger
 
-- **Bar.** Every forecast is a line before it is posted. Lines are only added. A posted question takes no further forecast ([ledger/README.md](../ledger/README.md)).
+- **Bar.** Every forecast is a line before it is posted. Lines are only added: the earlier copy is always the exact start of the new one. A posted question takes no further forecast, and a forecast that is live always has its posted line ([ledger/README.md](../ledger/README.md)).
 - **Good.** `tests/test_metaculus_bot.py`, "a real run writes the ledger before it posts": the stand-in for Metaculus reads the ledger at the moment of the post and finds the forecast line there.
-- **Bad.** None seen in use. Known gap: if a run posts and its `record` job then fails, the lines live only in the run's artifact for 90 days.
-- **Check.** Blocks the merge: `uv run pytest` runs `tests/test_ledger.py` (a changed, removed or reordered line fails; a posted key cannot be written again), and `uv run forecast-bot ledger verify` checks the committed ledger's chain. Neither can tell whether the platform's record matches the ledger.
+- **Bad.** 25 December, found in review before any real run: with the last two lines cut off, or one probability changed and the chain rebuilt, the chain check still passed, and the documents said it would not. Known gaps that remain: if a run posts and its `record` job then fails, the lines live only in the run's artifact for 90 days; and nothing here can stop someone with push rights from replacing the file on the default branch.
+- **Check.** Blocks the merge: `uv run pytest` runs `tests/test_ledger.py` (a changed or reordered line fails the chain; a cut-off tail and a rebuilt file pass the chain and fail the comparison with the earlier copy; a posted key cannot be written again) and `tests/test_pending.py` (a real run is refused while an earlier run's lines are unmerged), and `uv run forecast-bot ledger verify` checks the committed ledger's chain. The CI step `The ledger only grows` compares the ledger with the base branch's copy. None of these can tell whether the platform's record matches the ledger, and CI does not start by itself on the pull request a workflow opens, so the `record` job runs the comparison itself before it pushes.
 - **Judge.** Anyone comparing a ledger line with the forecast shown on the platform.
 - **Last result.** 25 December: 0 lines; the chain check passes on an empty ledger.
 - **Raise it.** After the first real run, compare three ledger lines with the bot account by hand. Then build the comparison as a command.
@@ -76,11 +76,11 @@
 
 - **Bar.** No provider key in the tree. One interface, a fixture client for tests and the fleet route client, which refuses to call until its shape is confirmed (`src/forecast_bot/model_client.py`).
 - **Good.** `tests/test_model_client.py`: a 200 with an error page is an error, and the bearer never appears in a message.
-- **Bad.** The fleet route's request and response fields are a guess, marked UNVERIFIED.
-- **Check.** Blocks the merge: `uv run pytest` runs `tests/test_model_client.py` and `tests/test_repository_walls.py` (no provider key named in code or workflows). They test the client against its own guess, not against Control Center.
+- **Bad.** 25 December, found in review: the first guess sent the prompt as `prompt`; the route's document says `user`. Corrected from the document. Still never called, so still marked UNVERIFIED AGAINST THE LIVE ROUTE.
+- **Check.** Blocks the merge: `uv run pytest` runs `tests/test_model_client.py` and `tests/test_repository_walls.py` (no provider key named in code or workflows). They test the client against this repository's reading of the route's document, not against Control Center.
 - **Judge.** Control Center's fleet model document, then a real call.
 - **Last result.** Never called.
-- **Raise it.** Runbook step 5: check the two UNVERIFIED functions against the document and record a real response as a fixture.
+- **Raise it.** Runbook step 5: read the document again on the day, make one dry-run call, and record its real answer as a fixture in place of the hand-written one.
 - **Stop when.** A recorded real response is in the tests.
 
 ### Public research
@@ -96,9 +96,9 @@
 
 ### The scorer
 
-- **Bar.** Brier against always-0.5 and against the platform's number at forecast time, a seeded paired bootstrap that resamples whole questions, and "too few resolved questions" under 30 (`src/forecast_bot/scorer.py`).
+- **Bar.** Brier against always-0.5 and against the platform's number (Metaculus: the community prediction when the forecast was made; ForecastBench market questions: the value at freeze, about 10 days before the due date, named as such), ForecastBench market and dataset questions scored apart, a seeded paired bootstrap that resamples whole questions, and "too few resolved questions" under 30 (`src/forecast_bot/scorer.py`).
 - **Good.** `tests/test_scorer.py`: a hand-computed Brier, an interval pinned to known numbers, and 50 forecasts on 10 questions still counted as 10.
-- **Bad.** None seen. Outcomes are typed in by hand today.
+- **Bad.** 25 December, found in review: the ForecastBench freeze value was labelled as the community prediction at forecast time. It is about 10 days old and the model is shown it, so repeating it beats always-0.5 on market questions. The scorer now names it and says so. Outcomes are typed in by hand today.
 - **Check.** Blocks the merge: `uv run pytest` runs `tests/test_scorer.py`. It proves the sums, not the outcomes fed to them.
 - **Judge.** The platforms' own leaderboards.
 - **Last result.** 25 December: "too few resolved questions: 0 resolved, 30 needed".
@@ -131,3 +131,10 @@
 | 25 December | A 200 answer holding an HTML error page would have read as "no sources" | `tests/test_research.py`, "an html error page is a failed read" |
 | 25 December | Wikipedia answered HTTP 429 to back-to-back reads, which crashed the first live run | `tests/test_research.py`: a busy answer is retried slowly, then is a failed read; requests are spaced |
 | 25 December | The ForecastBench wiki's count of 500 questions was wrong for the real set | `tests/test_forecastbench.py` reads the real shape and never asserts a count of 500 |
+| 25 December | A ledger with its last lines cut off, or rebuilt with a fresh chain, passed `ledger verify` | `tests/test_ledger.py`: both pass the chain and fail `check_extends`; the CI step `The ledger only grows` |
+| 25 December | Two real runs could both extend the same last ledger line | `tests/test_pending.py`: a real run is refused while a `ledger/run-*` branch is unmerged; one shared queue for both workflows |
+| 25 December | A forecast whose comment failed would be live with no posted line, and never scored | `tests/test_metaculus_bot.py`: the posted line is written after the prediction and before the comment |
+| 25 December | The fleet route request used `prompt`; the route reads `user` | `tests/test_model_client.py`: the request is the shape the route's document gives |
+| 25 December | A capped model route would have been asked again for every remaining question | `tests/test_forecastbench.py` and `tests/test_metaculus_bot.py`: one cap answer ends the run's model calls |
+| 25 December | Six research requests started at once, so the one-second spacing did not hold | `tests/test_research.py`: requests from many threads go one at a time |
+| 25 December | The runbook's ForecastBench dry run would have read Wikipedia for hours and then refused | `tests/test_repository_walls.py`: the workflow's research input defaults to `fixture` |

@@ -82,6 +82,10 @@ class Question:
         return [None] if self.is_market else list(self.resolution_dates)
 
     def community_prediction(self) -> float | None:
+        """The market's value when the set was frozen, about 10 days before the due date. Not a live price.
+
+        The same value is shown to the model in the prompt, so matching it shows no foresight (scorer.py).
+        """
         if not self.is_market or self.freeze_explanation not in _PROBABILITY_EXPLANATIONS:
             return None
         try:
@@ -213,7 +217,7 @@ def forecast_question_set(
                         resolution_date=resolution_date,
                         question_text_sha256=question_text_hash(render_question(question, due, resolution_date)),
                         probability=clip_probability(probability),
-                        model=model.model_name,
+                        model=reply.model,  # the model the route says answered
                         sources=[source.for_ledger() for source in sources],
                         created_at=clock(),
                         method_version=config.METHOD_VERSION,
@@ -273,8 +277,14 @@ def build_forecast_set(
     """Returns (file name, forecast set). Refuses when either question type is under the required coverage.
 
     With anonymous_number, the set uses the anonymous name ForecastBench assigned, as its wiki section 6.1 says.
+    That section also says the model field of an anonymous set "cannot refer to your organization name or to a
+    model name submitted publicly". The first half is checked here when an organisation name is given; the
+    second half cannot be checked from here and is the submitter's to keep.
     """
     if anonymous_number is not None:
+        own_name = organization.strip().lower()
+        if own_name and not own_name.startswith(("anonymous", "dry run")) and own_name in model.lower():
+            raise FormatError("an anonymous set's model name must not contain the organisation's name")
         organization = model_organization = f"Anonymous {anonymous_number}"
         slug = f"anonymous-{anonymous_number}"
     else:
