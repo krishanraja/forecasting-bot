@@ -1,7 +1,9 @@
+import urllib.error
+
 import pytest
 
 from conftest import FIXTURES
-from forecast_bot.research import ResearchError, WikipediaResearch, assert_public, fetch_public, render
+from forecast_bot.research import ResearchError, WikipediaResearch, assert_public, fetch_public, key_words, render
 
 
 def recorded(url: str) -> bytes:
@@ -33,7 +35,28 @@ def test_an_html_error_page_is_a_failed_read_not_zero_sources():
 
 
 def test_no_results_is_zero_sources():
-    assert WikipediaResearch(fetch=lambda url: b'{"batchcomplete":true}').research("zzzz") == []
+    assert WikipediaResearch(fetch=lambda url: b'{"batchcomplete":true}', pause=lambda s: None).research("zzzz") == []
+
+
+def test_key_words_drop_stop_words_numbers_and_template_fields():
+    question = "Will the Nasdaq-100 be between 27000 and 27499.99 at the end of Dec 31, 2026 at 4pm EST? [Yes: 27,000]"
+    assert key_words(question) == "Nasdaq-100"
+    template = "Will the weekly loans by the Federal Reserve have increased by {resolution_date}?"
+    assert key_words(template) == "weekly loans Federal Reserve"
+
+
+def test_when_the_whole_question_finds_nothing_its_key_words_are_tried_once():
+    asked = []
+
+    def fetch(url):
+        asked.append(url)
+        return b'{"batchcomplete":true}' if len(asked) == 1 else recorded(url)
+
+    sources = WikipediaResearch(fetch=fetch, pause=lambda s: None).research(
+        "Will the United States pass a law setting deadlines on NEPA review before January 1, 2027?"
+    )
+    assert len(asked) == 2 and "United+States+pass+law+setting+deadlines" in asked[1]
+    assert len(sources) == 3
 
 
 @pytest.mark.parametrize(
@@ -57,3 +80,48 @@ def test_a_result_that_points_off_wikipedia_is_refused():
     body = b'{"query":{"pages":[{"title":"X","fullurl":"https://private.example/x","index":1}]}}'
     with pytest.raises(ResearchError, match="refused"):
         WikipediaResearch(fetch=lambda url: body).research("x")
+
+
+def busy(code):
+    return urllib.error.HTTPError("https://en.wikipedia.org/w/api.php", code, "busy", {"Retry-After": "2"}, None)
+
+
+def test_a_busy_answer_is_retried_slowly_and_then_read():
+    answers = [busy(429), busy(503), b"{}"]
+    waits = []
+
+    def opener(request, timeout):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    assert fetch_public("https://en.wikipedia.org/w/api.php?x=1", opener=opener, sleep=waits.append) == b"{}"
+    assert waits == [2.0, 2.0]
+
+
+def test_a_host_that_stays_busy_is_a_failed_read_not_an_endless_wait():
+    waits = []
+
+    def opener(request, timeout):
+        raise busy(429)
+
+    with pytest.raises(ResearchError, match="HTTP 429"):
+        fetch_public("https://en.wikipedia.org/w/api.php?x=1", opener=opener, sleep=waits.append)
+    assert len(waits) == 3 and sum(waits) <= 90
+
+
+def test_any_other_http_error_is_a_failed_read_at_once():
+    def opener(request, timeout):
+        raise busy(500)
+
+    with pytest.raises(ResearchError, match="HTTP 500"):
+        fetch_public("https://en.wikipedia.org/w/api.php?x=1", opener=opener, sleep=lambda s: pytest.fail("no wait"))
+
+
+def test_requests_to_wikipedia_are_spaced_out():
+    pauses = []
+    research = WikipediaResearch(fetch=lambda url: b"{}", pause=pauses.append)
+    research.research("one")
+    research.research("two")
+    assert pauses and all(p == 1.0 for p in pauses)

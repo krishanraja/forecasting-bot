@@ -4,7 +4,7 @@
 
 **What 11 out of 10 means.** A stranger can take the ledger, the platform's own record and the outcomes, and reach the same score without trusting anyone here. And that score beats always saying 0.5 with the whole interval clear of zero. Beating the crowd is the bar after that. Both are proposals until Krish sets the North Star ([NORTH_STAR.md](NORTH_STAR.md)).
 
-**Where it stands, 25 December 2026.** Built and tested offline; never run for real. No account, no token, no model call and no posted forecast exists. The tests hold the walls and the sums. Nothing yet says whether the forecasts are any good.
+**Where it stands, 25 December 2026.** Built and tested offline; never run for real. The research step is the weakest part: live, it found a source for 85% of a sample of real questions, under the 95% a ForecastBench round needs. No account, no token, no model call and no posted forecast exists. The tests hold the walls and the sums. Nothing yet says whether the forecasts are any good.
 
 ## How to use this
 
@@ -90,8 +90,8 @@
 - **Bad.** 25 December, while recording that fixture: Wikipedia answered 200 with an HTML error page for one user agent. The code now treats a body that is not JSON as a failed read.
 - **Check.** Blocks the merge: `uv run pytest` runs `tests/test_research.py` (private and look-alike hosts are refused). It does not judge whether a source helps the forecast.
 - **Judge.** A person reading the reports of a dry run.
-- **Last result.** One live read on 25 December returned three relevant articles for one question. Wikipedia alone is thin for this week's news.
-- **Raise it.** Add one public news source, read live first, with a recorded fixture and its host in `PUBLIC_HOSTS`.
+- **Last result.** 25 December, live, 20 real ForecastBench questions: a source for 17 (85%), none for 2 (both share-price questions), and 1 lost to HTTP 429 after four tries. The 20 took about 8 minutes because Wikipedia throttled the reads. Under the 95% a round needs.
+- **Raise it.** Add one more public source, read live first, with a recorded fixture and its host in `PUBLIC_HOSTS`. Then run a full ForecastBench dry run with live research on GitHub and read the two coverage lines.
 - **Stop when.** Fewer than 5% of questions in a round end with no source.
 
 ### The scorer
@@ -129,4 +129,5 @@
 | Date | What got through | What stops it now |
 |---|---|---|
 | 25 December | A 200 answer holding an HTML error page would have read as "no sources" | `tests/test_research.py`, "an html error page is a failed read" |
+| 25 December | Wikipedia answered HTTP 429 to back-to-back reads, which crashed the first live run | `tests/test_research.py`: a busy answer is retried slowly, then is a failed read; requests are spaced |
 | 25 December | The ForecastBench wiki's count of 500 questions was wrong for the real set | `tests/test_forecastbench.py` reads the real shape and never asserts a count of 500 |

@@ -8,7 +8,7 @@ A public forecasting bot. Every forecast it makes is dated, written to an append
 
 ## How it works
 
-1. **Research.** For each question the bot reads public pages only (`src/forecast_bot/research.py`; today that is Wikipedia). No source, no forecast.
+1. **Research.** For each question the bot reads public pages only (`src/forecast_bot/research.py`; today that is Wikipedia, which is not yet enough: see [NOW.md](NOW.md)). No source, no forecast.
 2. **Model.** One prompt goes through one door, `ModelClient` (`src/forecast_bot/model_client.py`). The bot holds no provider key.
 3. **Guardrails.** The probability is clipped to 0.02 to 0.98, and a run stops at its question cap and its cost cap (`src/forecast_bot/guardrails.py`).
 4. **Ledger first.** The forecast is appended to the ledger (`ledger/README.md`) before anything is posted. A posted forecast is never rewritten.

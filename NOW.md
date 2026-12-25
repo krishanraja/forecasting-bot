@@ -2,7 +2,7 @@
 repo: krishanraja/forecasting-bot
 product: forecasting-bot
 as_of: 2026-12-25
-head: ece147d
+head: 6585264
 lifecycle: building
 production_url: none
 state_doc: README.md
@@ -27,12 +27,12 @@ It is for a leader deciding whether to trust what Krish says is coming. It is th
 
 **No North Star number is set.** `docs/NORTH_STAR.md` holds a proposal for Krish; until he rules there is no target, ladder or urgency, and no state line is written as if there were.
 
-- **Built and tested offline; never run for real.** 156 tests pass with no network and no key. No Metaculus account, token, ForecastBench registration, model call or posted forecast exists.
+- **Built and tested offline; never run for real.** 162 tests pass with no network and no key. No Metaculus account, token, ForecastBench registration, model call or posted forecast exists.
 - **Nothing can post by accident.** There is no schedule. Both workflows start by hand with `dry_run` ticked, and a real run also needs the variable `ALLOW_REAL_SUBMISSION`, which is absent (`tests/test_repository_walls.py`).
 - **The model route is not connected.** The bot holds no provider key. Its fleet route client is marked UNVERIFIED and refuses to call until someone checks it against Control Center's fleet model document (`src/forecast_bot/model_client.py`).
 - **ForecastBench sets build and validate against real question sets.** The reader took five real sets (485 to 500 questions) and a 1,484-forecast dry-run set for the round due 2026-12-20 passed the validator, with the fixture model.
 - **The Metaculus path has only met hand-made questions.** The first dry run with a token is the first meeting with a real one.
-- **Research is Wikipedia only**, which is thin for this week's news.
+- **Research is Wikipedia only, and it is the weak part.** A live read of 20 real ForecastBench questions on 25 December found a source for 17 (85%), and Wikipedia answered 429 (too many requests) often enough that the 20 took about 8 minutes. A round needs 95% of each question type, so a real ForecastBench build would be refused today. That is the guardrail working, and a second public source is the fix.
 
 ## What changed recently
 
@@ -41,7 +41,8 @@ It is for a leader deciding whether to trust what Krish says is coming. It is th
 ## What is next and what is waiting on Krish
 
 - Next (2026-12-25): Krish creates the Metaculus bot account, adds its token as the secret `METACULUS_TOKEN`, and starts the `Metaculus run` workflow with every field left as it is (`docs/RUNBOOK.md`, steps 2 to 4). Proof: the run's log says `Mode: dry run, nothing is posted` and `Questions read` above zero, its artifact holds a ledger line per forecast, and the bot account on Metaculus shows no forecast.
-- Hold: real forecasts. Way out: a session checks the fleet route client against Control Center's document and Control Center registers this caller with Krish's yes (runbook step 5).
+- Hold: a real ForecastBench round. Way out: a session adds a second public research source with a recorded fixture, then reads coverage on a full dry run with live research.
+- Hold: real forecasts on either platform. Way out: a session checks the fleet route client against Control Center's document and Control Center registers this caller with Krish's yes (runbook step 5).
 - Waiting on Krish: the ten decisions listed at the end of `docs/RUNBOOK.md`, the North Star among them.
 - North Star check (2026-12-25): recalibration proposed. No North Star is set; `docs/NORTH_STAR.md` proposes 300 resolved, third-party-scored questions beating always-0.5 by 28 June 2027, and Krish decides.
 

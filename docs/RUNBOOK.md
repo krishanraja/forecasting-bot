@@ -100,6 +100,8 @@ Same as step 7, with the tournament changed. forecasting-tools 0.3.8 lists `mini
 
 ### On a forecast due date
 
+Not ready yet. On 25 December the research step found a source for 85% of a live sample of real questions, and a round needs 95% of each type, so step 3 below would refuse. A second public source comes first (`docs/QUALITY_MANUAL.md`, Public research).
+
 The question set appears at 00:00 UTC and the upload must land by 23:59:59 UTC the same day.
 
 1. Set `ALLOW_REAL_SUBMISSION` to `yes`.
@@ -133,6 +135,7 @@ Under 30 resolved questions it says "too few resolved questions" and gives no nu
 | `REFUSED: dry_run is false but the repository variable ...` | One switch only | Nothing was posted. Set the variable if you meant a real run |
 | `REFUSED: the fleet route's request and response shape is unverified` | Step 5 is not done | Do step 5 |
 | `FAILED: ... no research source` | Wikipedia had nothing for that question | Nothing was forecast for it. A second public source is the fix |
+| `... en.wikipedia.org answered HTTP 429` | Wikipedia was too busy after four slow tries | Nothing was forecast for that question. Run again later; do not remove the pause between requests |
 | `FAILED: ... cost cap reached` | The run hit its cost cap | Later questions were not forecast. Raise the cap on purpose or accept fewer |
 | A run posted, then the `record` job failed | Metaculus has the forecasts; the repository does not have the ledger lines | Take `forecasts.jsonl` from the run's artifact and open the pull request by hand. The next run also skips questions Metaculus says are already forecast |
 | A forecast line with `dry_run: false` and no `posted` line after it | The post failed after the ledger write | Check the question on Metaculus. If the forecast is there, a session adds the posted line; if not, the next run forecasts it again |

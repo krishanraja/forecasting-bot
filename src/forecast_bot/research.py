@@ -11,6 +11,9 @@ It is thin for questions about this week's news. A news source is a next step, n
 from __future__ import annotations
 
 import json
+import re
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
@@ -21,6 +24,9 @@ from typing import Protocol
 PUBLIC_HOSTS = frozenset({"en.wikipedia.org"})
 USER_AGENT = "forecasting-bot/0.1"
 MAX_QUERY_CHARS = 300  # MediaWiki refuses a search string longer than this.
+MAX_TRIES = 4
+MAX_WAIT_SECONDS = 30.0
+SECONDS_BETWEEN_REQUESTS = 1.0  # Wikipedia answered 429 to back-to-back reads on 2026-12-25.
 
 
 class ResearchError(Exception):
@@ -55,11 +61,40 @@ def assert_public(url: str) -> None:
         raise ResearchError(f"refused: research may only read {sorted(PUBLIC_HOSTS)} over https, not {parts.hostname}")
 
 
-def fetch_public(url: str, timeout: float = 20.0) -> bytes:
+Opener = Callable[[urllib.request.Request, float], bytes]
+
+
+def _open(request: urllib.request.Request, timeout: float) -> bytes:
+    with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - host and scheme checked first
+        return response.read()
+
+
+def fetch_public(
+    url: str,
+    timeout: float = 20.0,
+    *,
+    opener: Opener = _open,
+    sleep: Callable[[float], None] = time.sleep,
+    tries: int = MAX_TRIES,
+) -> bytes:
+    """Read one allowed public page. A busy answer (429 or 503) is retried a few times, slowly, then given up."""
     assert_public(url)
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - host and scheme checked above
-        return response.read()
+    for attempt in range(1, tries + 1):
+        try:
+            return opener(request, timeout)
+        except urllib.error.HTTPError as error:
+            if error.code not in (429, 503) or attempt == tries:
+                raise ResearchError(f"{urllib.parse.urlsplit(url).hostname} answered HTTP {error.code}") from error
+            sleep(min(MAX_WAIT_SECONDS, _retry_after(error) or 5.0 * attempt))
+        except (urllib.error.URLError, TimeoutError) as error:
+            raise ResearchError(f"{urllib.parse.urlsplit(url).hostname} could not be read") from error
+    raise ResearchError("no attempt was made")
+
+
+def _retry_after(error: urllib.error.HTTPError) -> float | None:
+    value = error.headers.get("Retry-After") if error.headers else None
+    return float(value) if value and value.isdigit() else None
 
 
 def now_iso() -> str:
@@ -81,17 +116,24 @@ class WikipediaResearch:
 
     name = "wikipedia"
 
-    def __init__(self, fetch: Fetch = fetch_public, limit: int = 3, clock: Callable[[], str] = now_iso) -> None:
+    def __init__(
+        self,
+        fetch: Fetch = fetch_public,
+        limit: int = 3,
+        clock: Callable[[], str] = now_iso,
+        pause: Callable[[float], None] = time.sleep,
+    ) -> None:
         self._fetch = fetch
         self._limit = limit
         self._clock = clock
+        self._pause = pause
+        self._asked_before = False
 
-    def url_for(self, question_text: str) -> str:
-        query = " ".join(question_text.split())[:MAX_QUERY_CHARS]
+    def url_for(self, query: str) -> str:
         params = {
             "action": "query",
             "generator": "search",
-            "gsrsearch": query,
+            "gsrsearch": " ".join(query.split())[:MAX_QUERY_CHARS],
             "gsrlimit": str(self._limit),
             "prop": "extracts|info",
             "exintro": "1",
@@ -104,8 +146,19 @@ class WikipediaResearch:
         return "https://en.wikipedia.org/w/api.php?" + urllib.parse.urlencode(params)
 
     def research(self, question_text: str) -> list[Source]:
-        url = self.url_for(question_text)
+        """The question's own words first. If that finds nothing, its key words, once."""
+        sources = self._search(question_text)
+        words = key_words(question_text)
+        if not sources and words and words != " ".join(question_text.split()):
+            sources = self._search(words)
+        return sources
+
+    def _search(self, query: str) -> list[Source]:
+        url = self.url_for(query)
         assert_public(url)
+        if self._asked_before:
+            self._pause(SECONDS_BETWEEN_REQUESTS)
+        self._asked_before = True
         body = self._fetch(url)
         try:
             payload = json.loads(body.decode("utf-8"))
@@ -122,6 +175,21 @@ class WikipediaResearch:
             assert_public(page_url)
             sources.append(Source(url=page_url, title=title, retrieved_at=retrieved, excerpt=page.get("extract", "")))
         return sources
+
+
+_STOP_WORDS = frozenset(
+    "a an and are as at be been before between by compared did do does each end for from has have higher if in "
+    "increased is it its lower of on or than that the their there this to was were what when which will with "
+    "yes no not above below after during least most more less value listed made under amount "
+    "jan feb mar apr may jun jul aug sep oct nov dec am pm est edt utc usd".split()
+)
+
+
+def key_words(question_text: str, limit: int = 6) -> str:
+    """The first few words that carry meaning: no stop words, no bare numbers, no template fields."""
+    words = re.findall(r"[A-Za-z][A-Za-z0-9'&-]*[A-Za-z0-9]", re.sub(r"\{[a-z_]+\}|\[.*?\]", " ", question_text))
+    kept = [word for word in words if word.lower() not in _STOP_WORDS]
+    return " ".join(kept[:limit])
 
 
 def render(sources: list[Source]) -> str:
