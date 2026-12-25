@@ -1,0 +1,126 @@
+name: Metaculus run
+
+# Started by hand only. There is no schedule and nothing here runs on a push or a merge.
+# A forecast posted to Metaculus is a publication under Krish's name and is permanent.
+# A real post needs BOTH: the dry_run box unticked for this run, AND the repository variable
+# ALLOW_REAL_SUBMISSION set to "yes", which only Krish sets. Either one missing means nothing is posted.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: forecast and write a ledger, post nothing"
+        type: boolean
+        default: true
+      tournament:
+        description: "Metaculus tournament id or slug"
+        type: string
+        default: bot-testing-area
+      model_route:
+        description: "fixture answers 50% and proves the pipe; fleet calls Control Center's model route"
+        type: choice
+        options: [fixture, fleet]
+        default: fixture
+      max_questions:
+        description: "Most questions this run may forecast"
+        type: string
+        default: "5"
+      max_cost_usd:
+        description: "Most this run may spend on model calls, in US dollars"
+        type: string
+        default: "0.25"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: metaculus-run
+  cancel-in-progress: false
+
+jobs:
+  forecast:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v10.3.0
+        with:
+          version: "0.11.32"
+      - run: uv sync --locked
+      - name: Forecast
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          TOURNAMENT: ${{ inputs.tournament }}
+          MODEL_ROUTE: ${{ inputs.model_route }}
+          MAX_QUESTIONS: ${{ inputs.max_questions }}
+          MAX_COST_USD: ${{ inputs.max_cost_usd }}
+          ALLOW_REAL_SUBMISSION: ${{ vars.ALLOW_REAL_SUBMISSION }}
+          METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
+          CONTROL_CENTER_URL: ${{ vars.CONTROL_CENTER_URL }}
+          FORECAST_BOT_FLEET_CALLER: ${{ vars.FORECAST_BOT_FLEET_CALLER }}
+          FORECAST_BOT_FLEET_MODEL: ${{ vars.FORECAST_BOT_FLEET_MODEL }}
+          FLEET_ROUTE_SHAPE_CONFIRMED: ${{ vars.FLEET_ROUTE_SHAPE_CONFIRMED }}
+          FORECAST_BOT_FLEET_BEARER: ${{ secrets.FORECAST_BOT_FLEET_BEARER }}
+        run: >
+          uv run forecast-bot metaculus
+          --dry-run "$DRY_RUN"
+          --tournament "$TOURNAMENT"
+          --model-route "$MODEL_ROUTE"
+          --max-questions "$MAX_QUESTIONS"
+          --max-cost-usd "$MAX_COST_USD"
+      - name: Keep the ledger and the reports of this run
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ledger-${{ github.run_id }}
+          path: |
+            ledger/forecasts.jsonl
+            out/
+          if-no-files-found: ignore
+          retention-days: 90
+
+  record:
+    # Only after a real run: put the new ledger lines in a pull request, so the public record holds them.
+    needs: forecast
+    if: ${{ always() && inputs.dry_run == false && vars.ALLOW_REAL_SUBMISSION == 'yes' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ledger-${{ github.run_id }}
+          path: artifact
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v10.3.0
+        with:
+          version: "0.11.32"
+      - run: uv sync --locked
+      - name: Open a pull request with the new ledger lines
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          found="$(find artifact -name forecasts.jsonl | head -n 1)"
+          if [ -z "$found" ]; then echo "No real forecast was written. Nothing to record."; exit 0; fi
+          mkdir -p ledger
+          cp "$found" ledger/forecasts.jsonl
+          uv run forecast-bot ledger verify
+          if git diff --quiet -- ledger/forecasts.jsonl && git ls-files --error-unmatch ledger/forecasts.jsonl >/dev/null 2>&1; then echo "Ledger unchanged."; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "ledger/run-$RUN_ID"
+          git add ledger/forecasts.jsonl
+          git commit -m "Record the forecasts of Metaculus run $RUN_ID in the ledger"
+          git push origin "ledger/run-$RUN_ID"
+          gh pr create --title "Ledger: Metaculus run $RUN_ID" --body "The forecasts this run posted, appended to the ledger. Lines are only added; CI fails if any earlier line changed."

@@ -1,0 +1,32 @@
+[
+ {
+  "question_text": "Will the United States pass a law setting deadlines on NEPA review before January 1, 2027?",
+  "id_of_post": 900001,
+  "id_of_question": 800001,
+  "page_url": "https://www.metaculus.com/questions/900001/",
+  "resolution_criteria": "Resolves Yes if such a law is passed before January 1, 2027.",
+  "fine_print": "",
+  "background_info": "A made-up test question, shaped like a Metaculus binary question.",
+  "community_prediction_at_access_time": 0.6
+ },
+ {
+  "question_text": "Will the fixture river flood before the end of 2027?",
+  "id_of_post": 900002,
+  "id_of_question": 800002,
+  "page_url": "https://www.metaculus.com/questions/900002/",
+  "resolution_criteria": "Resolves Yes if it floods.",
+  "fine_print": "",
+  "background_info": "A made-up test question.",
+  "community_prediction_at_access_time": null
+ },
+ {
+  "question_text": "Will the fixture bridge reopen before July 2027?",
+  "id_of_post": 900003,
+  "id_of_question": 800003,
+  "page_url": "https://www.metaculus.com/questions/900003/",
+  "resolution_criteria": "Resolves Yes if it reopens.",
+  "fine_print": "",
+  "background_info": "A made-up test question.",
+  "community_prediction_at_access_time": 0.25
+ }
+]

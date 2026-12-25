@@ -1,0 +1,248 @@
+"""The ledger: one JSON object per line, appended and never rewritten.
+
+Format `forecast-ledger/1`. Every line carries `prev`, the sha256 of the line before it (64 zeros for the first),
+so a changed, removed or reordered line breaks the chain and `verify` fails. Two kinds of line:
+
+  forecast  what the bot would say: written BEFORE anything is posted, in a dry run too.
+            platform, question_id, resolution_date (ForecastBench dataset questions, otherwise null),
+            question_text_sha256, probability, model, sources [{url, title, retrieved_at}], created_at (UTC),
+            method_version, community_prediction (the platform's own number at forecast time, or null),
+            dry_run, run_id, entry_id.
+  posted    that the forecast with `forecast_entry_id` went to the platform, when, and how.
+
+Once a key (platform, question_id, resolution_date) has a `posted` line, no further forecast or posted line for
+that key is accepted. A posted forecast is never rewritten.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from . import config
+
+GENESIS = "0" * 64
+Key = tuple[str, str, str | None]
+
+
+class LedgerError(Exception):
+    pass
+
+
+class AlreadyPostedError(LedgerError):
+    pass
+
+
+def sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def question_text_hash(question_text: str) -> str:
+    """Hash of the question as asked, with runs of whitespace made one space, so the wording is pinned."""
+    return sha256_text(" ".join(question_text.split()))
+
+
+def utc_now() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _canonical(record: dict[str, Any]) -> str:
+    return json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+@dataclass(frozen=True)
+class ForecastEntry:
+    platform: str
+    question_id: str
+    question_text_sha256: str
+    probability: float
+    model: str
+    sources: list[dict[str, str]]
+    created_at: str
+    method_version: str
+    dry_run: bool
+    run_id: str
+    resolution_date: str | None = None
+    community_prediction: float | None = None
+
+    @property
+    def key(self) -> Key:
+        return (self.platform, self.question_id, self.resolution_date)
+
+
+class Ledger:
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path)
+        self._cache: tuple[tuple[int, int], str, set[Key], dict[str, dict[str, Any]]] | None = None
+
+    def _lines(self) -> list[str]:
+        if not self.path.exists():
+            return []
+        return [line for line in self.path.read_text(encoding="utf-8").split("\n") if line]
+
+    def records(self) -> Iterator[dict[str, Any]]:
+        for line in self._lines():
+            yield json.loads(line)
+
+    def verify(self) -> int:
+        """Check the chain and each line's own rules. Returns the number of lines. Raises on the first fault."""
+        prev = GENESIS
+        posted: set[Key] = set()
+        forecasts: dict[str, Key] = {}
+        lines = self._lines()
+        for number, line in enumerate(lines, start=1):
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError as error:
+                raise LedgerError(f"line {number} is not JSON") from error
+            if line != _canonical(record):
+                raise LedgerError(f"line {number} is not in canonical form; it was edited by hand")
+            if record.get("schema") != config.LEDGER_SCHEMA:
+                raise LedgerError(f"line {number} has schema {record.get('schema')!r}")
+            if record.get("prev") != prev:
+                raise LedgerError(f"line {number} does not follow the line before it; the ledger was rewritten")
+            key: Key = (record.get("platform"), record.get("question_id"), record.get("resolution_date"))
+            if key in posted:
+                raise LedgerError(f"line {number} adds to {key}, which was already posted")
+            kind = record.get("kind")
+            if kind == "forecast":
+                _check_forecast(record, number)
+                forecasts[record["entry_id"]] = key
+            elif kind == "posted":
+                if forecasts.get(record.get("forecast_entry_id")) != key:
+                    raise LedgerError(f"line {number} marks posted a forecast that is not in the ledger")
+                posted.add(key)
+            else:
+                raise LedgerError(f"line {number} has unknown kind {kind!r}")
+            prev = sha256_text(line)
+        return len(lines)
+
+    def _stamp(self) -> tuple[int, int]:
+        if not self.path.exists():
+            return (0, 0)
+        status = self.path.stat()
+        return (status.st_size, status.st_mtime_ns)
+
+    def _state(self) -> tuple[str, set[Key], dict[str, dict[str, Any]]]:
+        """Verify, then read. The result is reused while the file is as this object last left it."""
+        stamp = self._stamp()
+        if self._cache is not None and self._cache[0] == stamp:
+            return self._cache[1], self._cache[2], self._cache[3]
+        self.verify()
+        prev: str = GENESIS
+        posted: set[Key] = set()
+        forecasts: dict[str, dict[str, Any]] = {}
+        for line in self._lines():
+            record = json.loads(line)
+            if record["kind"] == "posted":
+                posted.add((record["platform"], record["question_id"], record["resolution_date"]))
+            else:
+                forecasts[record["entry_id"]] = record
+            prev = sha256_text(line)
+        self._cache = (stamp, prev, posted, forecasts)
+        return prev, posted, forecasts
+
+    def is_posted(self, key: Key) -> bool:
+        return key in self._state()[1]
+
+    def _append(self, record: dict[str, Any], prev: str) -> dict[str, Any]:
+        record = {**record, "schema": config.LEDGER_SCHEMA, "prev": prev}
+        line = _canonical(record)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        try:
+            os.write(descriptor, (line + "\n").encode("utf-8"))
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+        if self._cache is not None:
+            # Carry the verified state forward by the one line just written. Any other change to the file
+            # changes its size or its modified time, and the next read then verifies it all again.
+            _, _, posted, forecasts = self._cache
+            if record["kind"] == "posted":
+                posted.add((record["platform"], record["question_id"], record["resolution_date"]))
+            else:
+                forecasts[record["entry_id"]] = record
+            self._cache = (self._stamp(), sha256_text(line), posted, forecasts)
+        return record
+
+    def append_forecast(self, entry: ForecastEntry) -> dict[str, Any]:
+        prev, posted, _ = self._state()
+        if entry.key in posted:
+            raise AlreadyPostedError(f"{entry.key} was already posted; a posted forecast is never rewritten")
+        body = {
+            "kind": "forecast",
+            "platform": entry.platform,
+            "question_id": entry.question_id,
+            "resolution_date": entry.resolution_date,
+            "question_text_sha256": entry.question_text_sha256,
+            "probability": entry.probability,
+            "model": entry.model,
+            "sources": entry.sources,
+            "created_at": entry.created_at,
+            "method_version": entry.method_version,
+            "community_prediction": entry.community_prediction,
+            "dry_run": entry.dry_run,
+            "run_id": entry.run_id,
+        }
+        _check_forecast({**body, "entry_id": "pending"}, 0)
+        body["entry_id"] = sha256_text(_canonical(body) + prev)[:32]
+        return self._append(body, prev)
+
+    def append_posted(self, forecast_entry_id: str, *, posted_at: str, via: str) -> dict[str, Any]:
+        prev, posted, forecasts = self._state()
+        forecast = forecasts.get(forecast_entry_id)
+        if forecast is None:
+            raise LedgerError(f"no forecast {forecast_entry_id} in the ledger; write the forecast first")
+        if forecast["dry_run"]:
+            raise LedgerError("a dry-run forecast cannot be marked posted")
+        key: Key = (forecast["platform"], forecast["question_id"], forecast["resolution_date"])
+        if key in posted:
+            raise AlreadyPostedError(f"{key} was already posted")
+        return self._append(
+            {
+                "kind": "posted",
+                "platform": key[0],
+                "question_id": key[1],
+                "resolution_date": key[2],
+                "forecast_entry_id": forecast_entry_id,
+                "posted_at": posted_at,
+                "via": via,
+            },
+            prev,
+        )
+
+    def posted_forecasts(self) -> list[dict[str, Any]]:
+        _, _, forecasts = self._state()
+        ids = [r["forecast_entry_id"] for r in self.records() if r["kind"] == "posted"]
+        return [forecasts[i] for i in ids]
+
+    def forecasts(self, *, dry_run: bool | None = None) -> list[dict[str, Any]]:
+        return [r for r in self.records() if r["kind"] == "forecast" and (dry_run is None or r["dry_run"] is dry_run)]
+
+
+def _check_forecast(record: dict[str, Any], number: int) -> None:
+    where = f"line {number}" if number else "the new forecast"
+    p = record.get("probability")
+    if isinstance(p, bool) or not isinstance(p, (int, float)):
+        raise LedgerError(f"{where} has no probability")
+    if not config.PROBABILITY_MIN <= p <= config.PROBABILITY_MAX:
+        raise LedgerError(f"{where} has probability {p} outside {config.PROBABILITY_MIN} to {config.PROBABILITY_MAX}")
+    sources = record.get("sources")
+    if (
+        not isinstance(sources, list)
+        or len(sources) < 1
+        or not all(isinstance(s, dict) and s.get("url") for s in sources)
+    ):
+        raise LedgerError(f"{where} has no research source")
+    for name in ("platform", "question_id", "question_text_sha256", "model", "created_at", "method_version", "run_id"):
+        if not isinstance(record.get(name), str) or not record[name]:
+            raise LedgerError(f"{where} is missing {name}")
+    if not isinstance(record.get("dry_run"), bool):
+        raise LedgerError(f"{where} does not say whether it was a dry run")

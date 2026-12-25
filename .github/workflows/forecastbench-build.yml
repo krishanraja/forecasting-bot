@@ -1,0 +1,169 @@
+name: ForecastBench build
+
+# Started by hand only. There is no schedule and nothing here runs on a push or a merge.
+# This builds a forecast set and keeps it as a file. It never uploads to ForecastBench: the upload is
+# Krish's own step, by hand, after he has read the file (docs/RUNBOOK.md).
+# A set under his organisation's name is built only with BOTH: the dry_run box unticked for this run, AND
+# the repository variable ALLOW_REAL_SUBMISSION set to "yes", which only Krish sets.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: build a set marked NOT FOR SUBMISSION"
+        type: boolean
+        default: true
+      question_set:
+        description: "Question set file name in forecastbench-datasets, like 2026-12-20-llm.json"
+        type: string
+        required: true
+      model_route:
+        description: "fixture answers 50% and proves the pipe; fleet calls Control Center's model route"
+        type: choice
+        options: [fixture, fleet]
+        default: fixture
+      max_questions:
+        description: "Most questions this run may forecast (a full set needs about 500)"
+        type: string
+        default: "600"
+      max_cost_usd:
+        description: "Most this run may spend on model calls, in US dollars"
+        type: string
+        default: "0.50"
+      organization:
+        description: "Real run only: the organisation name ForecastBench registered"
+        type: string
+        default: ""
+      model_organization:
+        description: "Real run only: the organisation that made the model, or the same name for an ensemble"
+        type: string
+        default: ""
+      model_name:
+        description: "Real run only: the public model name. Permanent once posted"
+        type: string
+        default: ""
+      confirm_model_name:
+        description: "Real run only: the public model name again"
+        type: string
+        default: ""
+      number:
+        description: "Which of this round's sets this is, 1 to 3"
+        type: string
+        default: "1"
+      anonymous_number:
+        description: "Real run only: the anonymous number ForecastBench assigned, to submit without the name"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: forecastbench-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v10.3.0
+        with:
+          version: "0.11.32"
+      - run: uv sync --locked
+      - name: Download the question set
+        env:
+          QUESTION_SET: ${{ inputs.question_set }}
+        run: |
+          case "$QUESTION_SET" in
+            [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-llm.json) ;;
+            *) echo "question_set must look like 2026-12-20-llm.json"; exit 2 ;;
+          esac
+          mkdir -p out/question-sets
+          curl --fail --silent --show-error --max-time 60 \
+            --output "out/question-sets/$QUESTION_SET" \
+            "https://raw.githubusercontent.com/forecastingresearch/forecastbench-datasets/main/datasets/question_sets/$QUESTION_SET"
+      - name: Forecast and build
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          QUESTION_SET: ${{ inputs.question_set }}
+          MODEL_ROUTE: ${{ inputs.model_route }}
+          MAX_QUESTIONS: ${{ inputs.max_questions }}
+          MAX_COST_USD: ${{ inputs.max_cost_usd }}
+          ORGANIZATION: ${{ inputs.organization }}
+          MODEL_ORGANIZATION: ${{ inputs.model_organization }}
+          MODEL_NAME: ${{ inputs.model_name }}
+          CONFIRM_MODEL_NAME: ${{ inputs.confirm_model_name }}
+          NUMBER: ${{ inputs.number }}
+          ANONYMOUS_NUMBER: ${{ inputs.anonymous_number }}
+          ALLOW_REAL_SUBMISSION: ${{ vars.ALLOW_REAL_SUBMISSION }}
+          CONTROL_CENTER_URL: ${{ vars.CONTROL_CENTER_URL }}
+          FORECAST_BOT_FLEET_CALLER: ${{ vars.FORECAST_BOT_FLEET_CALLER }}
+          FORECAST_BOT_FLEET_MODEL: ${{ vars.FORECAST_BOT_FLEET_MODEL }}
+          FLEET_ROUTE_SHAPE_CONFIRMED: ${{ vars.FLEET_ROUTE_SHAPE_CONFIRMED }}
+          FORECAST_BOT_FLEET_BEARER: ${{ secrets.FORECAST_BOT_FLEET_BEARER }}
+        run: |
+          set -- --question-set "out/question-sets/$QUESTION_SET" --dry-run "$DRY_RUN" \
+            --model-route "$MODEL_ROUTE" --max-questions "$MAX_QUESTIONS" --max-cost-usd "$MAX_COST_USD" \
+            --organization "$ORGANIZATION" --model-organization "$MODEL_ORGANIZATION" \
+            --model-name "$MODEL_NAME" --confirm-model-name "$CONFIRM_MODEL_NAME" --number "$NUMBER"
+          if [ -n "$ANONYMOUS_NUMBER" ]; then set -- "$@" --anonymous-number "$ANONYMOUS_NUMBER"; fi
+          uv run forecast-bot forecastbench build "$@"
+      - name: Keep the forecast set and the ledger of this run
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: forecastbench-${{ github.run_id }}
+          path: |
+            out/forecastbench/
+            out/dry-run/ledger.jsonl
+            ledger/forecasts.jsonl
+          if-no-files-found: ignore
+          retention-days: 90
+
+  record:
+    # Only after a real build: put the new ledger lines in a pull request, so the public record holds them.
+    needs: build
+    if: ${{ always() && inputs.dry_run == false && vars.ALLOW_REAL_SUBMISSION == 'yes' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: forecastbench-${{ github.run_id }}
+          path: artifact
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v10.3.0
+        with:
+          version: "0.11.32"
+      - run: uv sync --locked
+      - name: Open a pull request with the new ledger lines
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          found="$(find artifact -name forecasts.jsonl | head -n 1)"
+          if [ -z "$found" ]; then echo "No real forecast was written. Nothing to record."; exit 0; fi
+          mkdir -p ledger
+          cp "$found" ledger/forecasts.jsonl
+          uv run forecast-bot ledger verify
+          if git diff --quiet -- ledger/forecasts.jsonl && git ls-files --error-unmatch ledger/forecasts.jsonl >/dev/null 2>&1; then echo "Ledger unchanged."; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "ledger/run-$RUN_ID"
+          git add ledger/forecasts.jsonl
+          git commit -m "Record the forecasts of ForecastBench build $RUN_ID in the ledger"
+          git push origin "ledger/run-$RUN_ID"
+          gh pr create --title "Ledger: ForecastBench build $RUN_ID" --body "The forecasts this build made for submission, appended to the ledger. They are not marked posted until the upload is recorded by hand."
