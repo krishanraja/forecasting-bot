@@ -26,14 +26,15 @@ Written before anything is posted.
 | `created_at` | UTC time the line was written |
 | `method_version` | The method in force (`src/forecast_bot/config.py`) |
 | `community_prediction` | Metaculus: the community prediction shown when the forecast was made. ForecastBench market questions: the market's value when the question set was frozen, about 10 days before the forecast due date, which is not a price at forecast time and is also shown to the model. Otherwise null |
+| `resolves_by` | The date the question itself says it closes or resolves, as `YYYY-MM-DD`: on Metaculus the scheduled resolution date (the close date when there is none), on a ForecastBench market question the market's close date. Null when the question does not say. The scorer uses it to tell which forecasts are due |
 | `dry_run`, `run_id`, `entry_id`, `schema`, `prev` | Housekeeping |
 
 ## A posted line
 
 `kind: posted`, with `forecast_entry_id`, `posted_at` and `via`. Once a question has one, the ledger accepts nothing more for that question: a posted forecast is never rewritten.
 
-On Metaculus the posted line is written as soon as the prediction is accepted, before the comment is sent, so a forecast that is live is always recorded. If a forecast is seen on Metaculus with no posted line (the run died between the two), `uv run forecast-bot ledger mark-posted --question-id <id> --probability <as shown> --posted-at <UTC time>` records it, and refuses if the number does not match the ledger.
+On Metaculus the posted line is written as soon as the prediction is accepted, before the comment is sent, so a forecast that is live is always recorded. If a forecast is seen on Metaculus with no posted line (the run died between the two), `uv run forecast-bot ledger mark-posted --question-id <id> --probability <as shown> --posted-at <UTC time>` records it, and refuses if the number does not match the ledger. `uv run forecast-bot forecastbench mark-posted` does the same for an uploaded forecast set: it checks every forecast in the file against the ledger first and then marks all of them or none. Either way the new lines are committed on a branch named `ledger/run-posted-<id or due date>` and reach the default branch through a pull request.
 
 ## Outcomes
 
-`resolutions.jsonl`, when it exists, holds one outcome per line: `platform`, `question_id`, `resolution_date`, `outcome` (0 or 1) and `source_url`, the public page the outcome was read from. `uv run forecast-bot score` reads both files.
+`resolutions.jsonl`, when it exists, holds one outcome per line: `platform`, `question_id`, `resolution_date`, `outcome` (0 or 1) and `source_url`, the public page the outcome was read from. `uv run forecast-bot score` reads both files. It says how many forecasts had no outcome. A forecast is due when it has an outcome, or when its `resolution_date` or `resolves_by` is today or earlier; when more than 10% of the due forecasts have no outcome it gives no skill figure, because a score over only the outcomes someone typed in can flatter.

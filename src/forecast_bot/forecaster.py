@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import date
+from datetime import UTC, date, datetime
 
 from . import research
 from .guardrails import BudgetExceededError, RunBudget, clip_probability, require_sources
@@ -39,9 +39,37 @@ def parse_dated_probabilities(text: str, dates: list[str]) -> dict[str, float]:
     return found
 
 
+def day_of(moment: object) -> str | None:
+    """The UTC day of a close or resolution time, as YYYY-MM-DD. None when the question does not carry one."""
+    if isinstance(moment, datetime):
+        return (moment.astimezone(UTC) if moment.tzinfo else moment).date().isoformat()
+    if isinstance(moment, str) and len(moment) >= 10:
+        try:
+            return day_of(datetime.fromisoformat(moment.replace("Z", "+00:00")))
+        except ValueError:
+            return None
+    return None
+
+
 def binary_prompt(
-    *, question: str, background: str, criteria: str, sources: list[Source], today: date, dates: list[str] | None = None
+    *,
+    question: str,
+    background: str,
+    criteria: str,
+    sources: list[Source],
+    today: date,
+    dates: list[str] | None = None,
+    closes: str | None = None,
+    resolves: str | None = None,
 ) -> str:
+    """The prompt of the method in force. Any change to its words is a new METHOD_VERSION (tests pin a hash).
+
+    The resolution criteria are always shown ("Not stated." when the question has none). The close date and
+    the resolution date are shown only when the question carries them; nothing is invented for one that does not.
+    """
+    labelled = (("The question closes on", closes), ("It resolves by", resolves))
+    dated = [f"{label}: {value}" for label, value in labelled if value]
+    when = "\n".join(dated) + "\n\n" if dated else ""
     if dates:
         answer = "Give one line for each of these dates and nothing after them, in this exact form:\n" + "\n".join(
             f"{day}: NN%" for day in dates
@@ -53,6 +81,7 @@ def binary_prompt(
         f"Question:\n{question}\n\n"
         f"Background:\n{background or 'None given.'}\n\n"
         f"How it resolves:\n{criteria or 'Not stated.'}\n\n"
+        f"{when}"
         f"{research.render(sources)}\n\n"
         f"Today is {today.isoformat()}.\n\n"
         "Before answering, write briefly: the time left, what happens if nothing changes, one way it ends No, "

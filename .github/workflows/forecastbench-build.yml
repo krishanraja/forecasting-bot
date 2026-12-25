@@ -7,6 +7,8 @@ name: ForecastBench build
 # the repository variable ALLOW_REAL_SUBMISSION set to "yes", which only Krish sets.
 # A real build is also refused unless it starts from the default branch and no earlier run's ledger lines are
 # still waiting in a ledger/run-* branch (src/forecast_bot/pending.py), so the ledger cannot fork.
+# The model route "fleet" spends money in a dry run too. It is refused, before any model call, unless the
+# repository variable ALLOW_PAID_MODEL_CALLS is exactly "true". That switch is apart from the two above.
 
 on:
   workflow_dispatch:
@@ -20,7 +22,7 @@ on:
         type: string
         required: true
       model_route:
-        description: "fixture answers 50% and proves the pipe; fleet calls Control Center's model route"
+        description: "fixture answers 50% and costs nothing; fleet is a paid model call, in a dry run too, and is refused unless the variable ALLOW_PAID_MODEL_CALLS is true"
         type: choice
         options: [fixture, fleet]
         default: fixture
@@ -75,13 +77,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 300 # live research on a full set is one request a second, about 500 questions
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
-      - uses: astral-sh/setup-uv@v10.3.0
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
           version: "0.11.32"
       - run: uv sync --locked
@@ -112,12 +114,12 @@ jobs:
           NUMBER: ${{ inputs.number }}
           ANONYMOUS_NUMBER: ${{ inputs.anonymous_number }}
           ALLOW_REAL_SUBMISSION: ${{ vars.ALLOW_REAL_SUBMISSION }}
+          ALLOW_PAID_MODEL_CALLS: ${{ vars.ALLOW_PAID_MODEL_CALLS }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           CONTROL_CENTER_URL: ${{ vars.CONTROL_CENTER_URL }}
-          FORECAST_BOT_FLEET_CALLER: ${{ vars.FORECAST_BOT_FLEET_CALLER }}
           FORECAST_BOT_FLEET_MODEL: ${{ vars.FORECAST_BOT_FLEET_MODEL }}
           FLEET_ROUTE_SHAPE_CONFIRMED: ${{ vars.FLEET_ROUTE_SHAPE_CONFIRMED }}
-          FORECAST_BOT_FLEET_BEARER: ${{ secrets.FORECAST_BOT_FLEET_BEARER }}
+          FLEET_MODEL_TOKEN: ${{ secrets.FLEET_MODEL_TOKEN }}
         run: |
           set -- --question-set "out/question-sets/$QUESTION_SET" --dry-run "$DRY_RUN" \
             --model-route "$MODEL_ROUTE" --research "$RESEARCH" --max-questions "$MAX_QUESTIONS" --max-cost-usd "$MAX_COST_USD" \
@@ -127,7 +129,7 @@ jobs:
           uv run forecast-bot forecastbench build "$@"
       - name: Keep the forecast set and the ledger of this run
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: forecastbench-${{ github.run_id }}
           path: |
@@ -147,18 +149,18 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           # The default branch as it is now, not as it was when the run started.
           ref: ${{ github.event.repository.default_branch }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: forecastbench-${{ github.run_id }}
           path: artifact
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
-      - uses: astral-sh/setup-uv@v10.3.0
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
           version: "0.11.32"
       - run: uv sync --locked

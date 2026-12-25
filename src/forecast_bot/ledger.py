@@ -15,7 +15,8 @@ Two kinds of line:
             platform, question_id, resolution_date (ForecastBench dataset questions, otherwise null),
             question_text_sha256, probability, model, sources [{url, title, retrieved_at}], created_at (UTC),
             method_version, community_prediction (the platform's own number at forecast time, or null),
-            dry_run, run_id, entry_id.
+            resolves_by (the date the question itself says it closes or resolves, YYYY-MM-DD, or null when
+            the question does not say), dry_run, run_id, entry_id.
   posted    that the forecast with `forecast_entry_id` went to the platform, when, and how.
 
 Once a key (platform, question_id, resolution_date) has a `posted` line, no further forecast or posted line for
@@ -27,7 +28,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections.abc import Iterator
+import re
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -36,6 +38,7 @@ from typing import Any
 from . import config
 
 GENESIS = "0" * 64
+_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 Key = tuple[str, str, str | None]
 
 
@@ -78,6 +81,7 @@ class ForecastEntry:
     run_id: str
     resolution_date: str | None = None
     community_prediction: float | None = None
+    resolves_by: str | None = None  # YYYY-MM-DD, when the question carries a close or resolution date
 
     @property
     def key(self) -> Key:
@@ -186,25 +190,37 @@ class Ledger:
         return key in self._state()[1]
 
     def _append(self, record: dict[str, Any], prev: str) -> dict[str, Any]:
-        record = {**record, "schema": config.LEDGER_SCHEMA, "prev": prev}
-        line = _canonical(record)
+        return self._append_all([record], prev)[0]
+
+    def _append_all(self, bodies: Sequence[dict[str, Any]], prev: str) -> list[dict[str, Any]]:
+        """Chain the lines and put them in the file with one write, so several lines land together or not at all."""
+        records, lines = [], []
+        for body in bodies:
+            record = {**body, "schema": config.LEDGER_SCHEMA, "prev": prev}
+            line = _canonical(record)
+            records.append(record)
+            lines.append(line)
+            prev = sha256_text(line)
+        if not lines:
+            return []
         self.path.parent.mkdir(parents=True, exist_ok=True)
         descriptor = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
         try:
-            os.write(descriptor, (line + "\n").encode("utf-8"))
+            os.write(descriptor, "".join(line + "\n" for line in lines).encode("utf-8"))
             os.fsync(descriptor)
         finally:
             os.close(descriptor)
         if self._cache is not None:
-            # Carry the verified state forward by the one line just written. Any other change to the file
+            # Carry the verified state forward by the lines just written. Any other change to the file
             # changes its size or its modified time, and the next read then verifies it all again.
             _, _, posted, forecasts = self._cache
-            if record["kind"] == "posted":
-                posted.add((record["platform"], record["question_id"], record["resolution_date"]))
-            else:
-                forecasts[record["entry_id"]] = record
-            self._cache = (self._stamp(), sha256_text(line), posted, forecasts)
-        return record
+            for record in records:
+                if record["kind"] == "posted":
+                    posted.add((record["platform"], record["question_id"], record["resolution_date"]))
+                else:
+                    forecasts[record["entry_id"]] = record
+            self._cache = (self._stamp(), prev, posted, forecasts)
+        return records
 
     def append_forecast(self, entry: ForecastEntry) -> dict[str, Any]:
         prev, posted, _ = self._state()
@@ -222,6 +238,7 @@ class Ledger:
             "created_at": entry.created_at,
             "method_version": entry.method_version,
             "community_prediction": entry.community_prediction,
+            "resolves_by": entry.resolves_by,
             "dry_run": entry.dry_run,
             "run_id": entry.run_id,
         }
@@ -230,27 +247,37 @@ class Ledger:
         return self._append(body, prev)
 
     def append_posted(self, forecast_entry_id: str, *, posted_at: str, via: str) -> dict[str, Any]:
+        return self.append_posted_many([forecast_entry_id], posted_at=posted_at, via=via)[0]
+
+    def append_posted_many(
+        self, forecast_entry_ids: Sequence[str], *, posted_at: str, via: str
+    ) -> list[dict[str, Any]]:
+        """Mark several forecasts posted: all of them or none. Every one is checked before any line is written."""
         prev, posted, forecasts = self._state()
-        forecast = forecasts.get(forecast_entry_id)
-        if forecast is None:
-            raise LedgerError(f"no forecast {forecast_entry_id} in the ledger; write the forecast first")
-        if forecast["dry_run"]:
-            raise LedgerError("a dry-run forecast cannot be marked posted")
-        key: Key = (forecast["platform"], forecast["question_id"], forecast["resolution_date"])
-        if key in posted:
-            raise AlreadyPostedError(f"{key} was already posted")
-        return self._append(
-            {
-                "kind": "posted",
-                "platform": key[0],
-                "question_id": key[1],
-                "resolution_date": key[2],
-                "forecast_entry_id": forecast_entry_id,
-                "posted_at": posted_at,
-                "via": via,
-            },
-            prev,
-        )
+        bodies: list[dict[str, Any]] = []
+        in_this_batch: set[Key] = set()
+        for forecast_entry_id in forecast_entry_ids:
+            forecast = forecasts.get(forecast_entry_id)
+            if forecast is None:
+                raise LedgerError(f"no forecast {forecast_entry_id} in the ledger; write the forecast first")
+            if forecast["dry_run"]:
+                raise LedgerError("a dry-run forecast cannot be marked posted")
+            key: Key = (forecast["platform"], forecast["question_id"], forecast["resolution_date"])
+            if key in posted or key in in_this_batch:
+                raise AlreadyPostedError(f"{key} was already posted")
+            in_this_batch.add(key)
+            bodies.append(
+                {
+                    "kind": "posted",
+                    "platform": key[0],
+                    "question_id": key[1],
+                    "resolution_date": key[2],
+                    "forecast_entry_id": forecast_entry_id,
+                    "posted_at": posted_at,
+                    "via": via,
+                }
+            )
+        return self._append_all(bodies, prev)
 
     def posted_forecasts(self) -> list[dict[str, Any]]:
         _, _, forecasts = self._state()
@@ -278,5 +305,8 @@ def _check_forecast(record: dict[str, Any], number: int) -> None:
     for name in ("platform", "question_id", "question_text_sha256", "model", "created_at", "method_version", "run_id"):
         if not isinstance(record.get(name), str) or not record[name]:
             raise LedgerError(f"{where} is missing {name}")
+    resolves_by = record.get("resolves_by")
+    if resolves_by is not None and not (isinstance(resolves_by, str) and _ISO_DATE.match(resolves_by)):
+        raise LedgerError(f"{where} has a resolves_by that is not a date like 2027-01-31")
     if not isinstance(record.get("dry_run"), bool):
         raise LedgerError(f"{where} does not say whether it was a dry run")

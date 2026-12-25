@@ -8,13 +8,14 @@ What is not used, and why: GeneralLlm, structure_output, the research summariser
 all call a provider through litellm and need a provider key. This repository holds none, so the model is
 reached through model_client.ModelClient instead, and the labels in `_llm_config_defaults` are names only.
 
-Binary questions only in method-v1. Other question types are skipped, never guessed.
+Binary questions only in this method. Other question types are skipped, never guessed.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -25,7 +26,7 @@ from forecasting_tools.ai_models.resource_managers.monetary_cost_manager import 
 from forecasting_tools.data_models.forecast_report import ForecastReport
 
 from . import config
-from .forecaster import ask, binary_prompt, parse_probability
+from .forecaster import ask, binary_prompt, day_of, parse_probability
 from .guardrails import GuardrailError, NoSourcesError, RunBudget, clip_probability, require_sources
 from .ledger import ForecastEntry, Ledger, question_text_hash, utc_now
 from .model_client import ModelClient
@@ -33,6 +34,37 @@ from .research import ResearchProvider, Source, render
 
 logger = logging.getLogger(__name__)
 PLATFORM = "metaculus"
+_STATUS_IN_MESSAGE = re.compile(r"Status code: (\d{3})")
+
+
+class MetaculusError(Exception):
+    """Metaculus refused or failed. Carries the status code and a fixed sentence, never the answer's body."""
+
+
+def status_of(error: BaseException) -> str:
+    """'HTTP 403' when the error carries a status code, else a fixed phrase. Nothing else is taken from it."""
+    code = getattr(getattr(error, "response", None), "status_code", None)
+    return f"HTTP {code}" if isinstance(code, int) and not isinstance(code, bool) else "no status code"
+
+
+class _NoAnswerBodies(logging.Filter):
+    """forecasting-tools logs the whole answer of a failed Metaculus request, and runner logs are public.
+
+    Its line is replaced by the status code and a fixed sentence before any handler sees it.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        if "Response text:" in message or "Response JSON:" in message:
+            found = _STATUS_IN_MESSAGE.search(message)
+            status = f"HTTP {found.group(1)}" if found else "an error"
+            record.msg = f"Metaculus answered {status}. The body of its answer is not printed."
+            record.args = ()
+        return True
+
+
+# The logger forecasting-tools' raise_for_status_with_additional_info writes to.
+logging.getLogger("forecasting_tools.util.misc").addFilter(_NoAnswerBodies())
 
 
 def question_key(question: MetaculusQuestion) -> str:
@@ -131,6 +163,8 @@ class LedgerFirstBot(ForecastBot):
             criteria="\n".join(part for part in (question.resolution_criteria, question.fine_print) if part),
             sources=sources,
             today=datetime.now(UTC).date(),
+            closes=day_of(question.close_time),
+            resolves=day_of(question.scheduled_resolution_time),
         )
         reply = ask(self._model, self._budget, prompt, sources, question_key(question))
         MonetaryCostManager.increase_current_usage_in_parent_managers(
@@ -140,10 +174,10 @@ class LedgerFirstBot(ForecastBot):
         return ReasonedPrediction(prediction_value=parse_probability(reply.text), reasoning=reply.text)
 
     async def _run_forecast_on_multiple_choice(self, question: Any, research: str) -> Any:
-        raise NotImplementedError("method-v1 forecasts binary questions only")
+        raise NotImplementedError("this method forecasts binary questions only")
 
     async def _run_forecast_on_numeric(self, question: Any, research: str) -> Any:
-        raise NotImplementedError("method-v1 forecasts binary questions only")
+        raise NotImplementedError("this method forecasts binary questions only")
 
     async def _run_individual_question(self, question: MetaculusQuestion) -> ForecastReport:
         self._budget.start_question()
@@ -167,6 +201,7 @@ class LedgerFirstBot(ForecastBot):
                 dry_run=not self._submit,
                 run_id=self._run_id,
                 community_prediction=community,
+                resolves_by=day_of(question.scheduled_resolution_time) or day_of(question.close_time),
             )
         )
         if self._reports_dir:
@@ -188,11 +223,18 @@ class LedgerFirstBot(ForecastBot):
         if question.id_of_question is None or question.id_of_post is None:
             raise GuardrailError("posting needs the question id and the post id; nothing was posted")
         client = self.metaculus_client
-        client.post_binary_question_prediction(question.id_of_question, report.prediction)
+        try:
+            client.post_binary_question_prediction(question.id_of_question, report.prediction)
+        except Exception as error:  # noqa: BLE001 - whatever it is, its text may repeat Metaculus's answer
+            # `from None`: the original error's text holds the answer's body, and a traceback would print it.
+            raise MetaculusError(
+                f"Metaculus did not take the forecast ({status_of(error)}). Nothing was posted for this question. "
+                "The body of its answer is not printed"
+            ) from None
         self._ledger.append_posted(entry_id, posted_at=self._clock(), via="metaculus-api")
         try:
             client.post_question_comment(question.id_of_post, report.explanation)
         except Exception as error:  # noqa: BLE001 - the forecast is posted and recorded; say so and go on
-            line = f"{question.page_url}: forecast posted and recorded, comment failed ({type(error).__name__})"
+            line = f"{question.page_url}: forecast posted and recorded, comment failed ({status_of(error)})"
             self.warnings.append(line)
             logger.warning("%s", line)

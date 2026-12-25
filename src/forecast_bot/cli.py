@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from . import config, forecastbench, pending, scorer
-from .guardrails import GuardrailError, RunBudget, submission_allowed
+from .guardrails import GuardrailError, RunBudget, require_coverage, submission_allowed
 from .ledger import Ledger, LedgerError, utc_now
 from .model_client import FixtureModelClient, FleetRouteModelClient, ModelClient, ModelError
 from .research import FixtureResearch, ResearchProvider, Source, WikipediaResearch
@@ -38,6 +38,8 @@ def _truthy(value: str) -> bool:
 
 
 def make_model(route: str, env: Mapping[str, str]) -> ModelClient:
+    """The fixture costs nothing. The fleet route costs money in a dry run too, so `from_env` refuses it, before
+    any call, unless the variable ALLOW_PAID_MODEL_CALLS is exactly "true"."""
     if route == "fixture":
         return FixtureModelClient(_fixture_reply)
     return FleetRouteModelClient.from_env(env)
@@ -75,10 +77,12 @@ def cmd_metaculus(args: argparse.Namespace, env: Mapping[str, str]) -> int:
     from forecasting_tools import BinaryQuestion, MetaculusClient
     from forecasting_tools.ai_models.resource_managers.monetary_cost_manager import MonetaryCostManager
 
-    from .metaculus_bot import LedgerFirstBot
+    from .metaculus_bot import LedgerFirstBot, status_of
 
     model = make_model(args.model_route, env)
     submit = _decide(args, env, model)
+    if submit and args.questions_file:
+        raise GuardrailError("questions read from a file are never submitted")
     budget = RunBudget(max_questions=args.max_questions, max_cost_usd=args.max_cost_usd)
     bot = LedgerFirstBot(
         model=model,
@@ -90,13 +94,17 @@ def cmd_metaculus(args: argparse.Namespace, env: Mapping[str, str]) -> int:
         reports_dir="out/reports" if submit else "out/dry-run/reports",
     )
     if args.questions_file:
-        if submit:
-            raise GuardrailError("questions read from a file are never submitted")
         questions = [BinaryQuestion(**item) for item in json.loads(Path(args.questions_file).read_text("utf-8"))]
     else:
         if not env.get(config.SECRET_METACULUS_TOKEN):
             raise GuardrailError(f"{config.SECRET_METACULUS_TOKEN} is not set; Metaculus questions cannot be read")
-        questions = MetaculusClient().get_all_open_questions_from_tournament(args.tournament)
+        try:
+            questions = MetaculusClient().get_all_open_questions_from_tournament(args.tournament)
+        except Exception as error:  # noqa: BLE001 - its text may repeat Metaculus's answer, so it is not printed
+            raise GuardrailError(
+                f"Metaculus could not be read ({status_of(error)}). Nothing was forecast. "
+                "The body of its answer is not printed"
+            ) from None
     with MonetaryCostManager(args.max_cost_usd):
         reports = asyncio.run(bot.forecast_questions(questions, return_exceptions=True))
     failed = [r for r in reports if isinstance(r, BaseException)]
@@ -185,9 +193,14 @@ def cmd_fb_validate(args: argparse.Namespace, env: Mapping[str, str]) -> int:
     question_set = forecastbench.load_question_set(args.question_set)
     forecast_set = json.loads(Path(args.forecast_set).read_text("utf-8"))
     forecastbench.validate_forecast_set(forecast_set, question_set)
-    for label, (covered, requested) in forecastbench.coverage(question_set, forecast_set["forecasts"]).items():
+    counts = forecastbench.coverage(question_set, forecast_set["forecasts"])
+    for label, (covered, requested) in counts.items():
         print(f"Coverage, {label} questions: {covered} of {requested}.")
-    print("Valid against the ForecastBench forecast set format.")
+    # The same requirement the build holds itself to. A set that is well formed and too short is not valid:
+    # ForecastBench would score every missing forecast as 0.5.
+    for label, (covered, requested) in counts.items():
+        require_coverage(covered, requested, f"{label} question")
+    print("Valid against the ForecastBench forecast set format, and both question types are covered.")
     return 0
 
 
@@ -201,14 +214,19 @@ def cmd_fb_mark_posted(args: argparse.Namespace, env: Mapping[str, str]) -> int:
     for record in ledger.forecasts(dry_run=False):
         if record["platform"] == forecastbench.PLATFORM:
             latest[(record["question_id"], record["resolution_date"])] = record
-    marked = 0
+    # Check every forecast before anything is written. One that does not match means the file is not the one
+    # the ledger knows, so none of it is marked: all or none.
+    entry_ids = []
     for forecast in forecast_set["forecasts"]:
         record = latest.get((f"{forecast['source']}:{forecast['id']}", forecast["resolution_date"]))
         if record is None or record["probability"] != forecast["forecast"]:
-            raise LedgerError(f"{forecast['source']}:{forecast['id']} is not in the ledger with this probability")
-        ledger.append_posted(record["entry_id"], posted_at=args.posted_at, via="forecastbench-upload-by-hand")
-        marked += 1
-    print(f"Marked {marked} forecasts as posted at {args.posted_at}.")
+            raise LedgerError(
+                f"{forecast['source']}:{forecast['id']} is not in the ledger with this probability. Nothing was marked"
+            )
+        entry_ids.append(record["entry_id"])
+    marked = ledger.append_posted_many(entry_ids, posted_at=args.posted_at, via="forecastbench-upload-by-hand")
+    print(f"Marked {len(marked)} forecasts as posted at {args.posted_at}.")
+    print("Commit the ledger on a branch named ledger/run-posted-<due date>, push it and open a pull request.")
     return 0
 
 
@@ -245,12 +263,16 @@ def cmd_ledger_mark_posted(args: argparse.Namespace, env: Mapping[str, str]) -> 
         )
     ledger.append_posted(record["entry_id"], posted_at=args.posted_at, via=f"{args.platform}-seen-by-hand")
     print(f"Marked {args.platform} question {args.question_id} ({record['probability']}) posted at {args.posted_at}.")
+    print(f"Commit the ledger on a branch named ledger/run-posted-{args.question_id}, push it and open a pull request.")
     return 0
 
 
 def cmd_score(args: argparse.Namespace, env: Mapping[str, str]) -> int:
     result = scorer.score_ledger(
-        Ledger(args.ledger), scorer.load_resolutions(args.resolutions), include_dry_run=args.include_dry_run
+        Ledger(args.ledger),
+        scorer.load_resolutions(args.resolutions),
+        include_dry_run=args.include_dry_run,
+        today=datetime.now(UTC).date(),
     )
     print(scorer.render(result))
     return 0

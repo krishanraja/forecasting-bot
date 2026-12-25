@@ -65,8 +65,28 @@ def assert_public(url: str) -> None:
 Opener = Callable[[urllib.request.Request, float], bytes]
 
 
+class _PublicRedirectsOnly(urllib.request.HTTPRedirectHandler):
+    """A redirect is followed only to an allowed host over https. Anywhere else, the read is refused.
+
+    Without this, an allowed host that answers "go to https://somewhere.else/" would be obeyed, and the
+    allowlist would only hold for the first hop.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001, ANN201 - urllib's signature
+        assert_public(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def build_opener(*handlers: urllib.request.BaseHandler) -> urllib.request.OpenerDirector:
+    """The opener every research read uses. Extra handlers are for tests, which stand in for the network."""
+    return urllib.request.build_opener(_PublicRedirectsOnly, *handlers)
+
+
+_OPENER = build_opener()
+
+
 def _open(request: urllib.request.Request, timeout: float) -> bytes:
-    with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - host and scheme checked first
+    with _OPENER.open(request, timeout=timeout) as response:  # host and scheme checked first, and on each hop
         return response.read()
 
 

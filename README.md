@@ -12,7 +12,7 @@ A public forecasting bot. Every forecast it makes is dated, written to an append
 2. **Model.** One prompt goes through one door, `ModelClient` (`src/forecast_bot/model_client.py`). The bot holds no provider key.
 3. **Guardrails.** The probability is clipped to 0.02 to 0.98, and a run stops at its question cap and its cost cap (`src/forecast_bot/guardrails.py`).
 4. **Ledger first.** The forecast is appended to the ledger (`ledger/README.md`) before anything is posted. A posted forecast is never rewritten. The ledger's chain is checked within the file, and every pull request is checked against the base branch's copy, which must be the exact start of the new one.
-5. **Score.** `forecast-bot score` gives the Brier score against always saying 0.5 and against the platform's own number (on Metaculus the community prediction when the forecast was made; on ForecastBench the market's value about 10 days earlier, which the model is also shown), with a seeded interval, and says "too few resolved questions" under 30.
+5. **Score.** `forecast-bot score` gives the Brier score against always saying 0.5 and against the platform's own number (on Metaculus the community prediction when the forecast was made; on ForecastBench the market's value about 10 days earlier, which the model is also shown), with a seeded interval, and says "too few resolved questions" under 30. It says how many forecasts had no outcome, and gives no skill figure at all when more than 10% of the forecasts that are due lack one.
 
 ## Run it
 
@@ -27,7 +27,7 @@ uv run forecast-bot ledger verify
 uv run forecast-bot score
 ```
 
-## The two switches
+## The switches
 
 A real post, or a forecast set under Krish's organisation's name, needs both:
 
@@ -35,6 +35,8 @@ A real post, or a forecast set under Krish's organisation's name, needs both:
 - the repository variable `ALLOW_REAL_SUBMISSION` set to `yes`, which only Krish sets. It is absent by default.
 
 Either one missing means a dry run. A fixture model's forecasts are refused even with both. A real run is also refused outside the workflow, from any branch but the default one, and while an earlier real run's ledger lines are waiting to merge. `tests/test_guardrails.py`, `tests/test_cli.py` and `tests/test_repository_walls.py` hold this.
+
+Spending has its own switch. A run on the model route `fleet` is a paid model call, in a dry run too, so it is refused before any model call unless the repository variable `ALLOW_PAID_MODEL_CALLS` is exactly `true`. It is absent by default.
 
 ## What is built on
 

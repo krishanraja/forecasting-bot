@@ -2,7 +2,6 @@
 repo: krishanraja/forecasting-bot
 product: forecasting-bot
 as_of: 2026-12-25
-head: 6585264
 lifecycle: building
 production_url: none
 state_doc: README.md
@@ -27,9 +26,9 @@ It is for a leader deciding whether to trust what Krish says is coming. It is th
 
 **No North Star number is set.** `docs/NORTH_STAR.md` holds a proposal for Krish; until he rules there is no target, ladder or urgency, and no state line is written as if there were.
 
-- **Built, reviewed once and repaired; tested offline; never run for real.** 206 tests pass with no network and no key. No Metaculus account, token, ForecastBench registration, model call or posted forecast exists.
-- **Nothing can post by accident.** There is no schedule. Both workflows start by hand with `dry_run` ticked, and a real run also needs the variable `ALLOW_REAL_SUBMISSION`, which is absent (`tests/test_repository_walls.py`).
-- **The model route is not connected.** The bot holds no provider key. Its fleet route client was corrected against Control Center's fleet model document on 25 December, has never made a call, and refuses to call until the variable `FLEET_ROUTE_SHAPE_CONFIRMED` is set (`src/forecast_bot/model_client.py`). A full ForecastBench round needs a daily-cap allowance on that route first.
+- **Built, reviewed once and repaired twice; tested offline; never run for real.** 325 tests pass with no network and no key. No Metaculus account, token, ForecastBench registration, model call or posted forecast exists.
+- **Nothing can post by accident.** There is no schedule. Both workflows start by hand with `dry_run` ticked, and a real run also needs the variable `ALLOW_REAL_SUBMISSION`, which is absent (`tests/test_repository_walls.py`). Nothing can spend by accident either: any run on the fleet model route, a dry run too, is refused unless the variable `ALLOW_PAID_MODEL_CALLS` is exactly `true`, and it is absent.
+- **The model route is not connected.** The bot holds no provider key. Its fleet route client (caller `forecasting-bot`, secret `FLEET_MODEL_TOKEN`) was confirmed against Control Center's fleet model document on 25 December. The first live call is still unproven: it has never made a call, and it refuses to until the variable `FLEET_ROUTE_SHAPE_CONFIRMED` is set (`src/forecast_bot/model_client.py`). A full ForecastBench round needs a daily-cap allowance on that route first.
 - **The ledger is append-only against the default branch, not only against itself.** CI and the `record` job both check that the earlier copy is the exact start of the new one, and a real run is refused while an earlier run's lines are unmerged (`ledger/README.md`).
 - **The record will prove less than it looks at first.** ForecastBench market questions come with a 10-day-old market value that the model is shown, so beating always-0.5 there shows no foresight; the scorer reports them apart. An anonymous ForecastBench round builds no public record and cannot be claimed later.
 - **ForecastBench sets build and validate against real question sets.** The reader took five real sets (485 to 500 questions) and a 1,484-forecast dry-run set for the round due 2026-12-20 passed the validator, with the fixture model.
@@ -39,15 +38,15 @@ It is for a leader deciding whether to trust what Krish says is coming. It is th
 ## What changed recently
 
 - 2026-12-25 **First build.** The bot, the ledger, the scorer, the ForecastBench reader, builder and validator, the two hand-started workflows and the documents. The design choice that matters: the forecasting-tools parent class is never allowed to post; this repository's subclass writes the ledger line and only then posts, and a test reads the ledger at the moment of the post to prove the order. 22 planted faults, one for each guardrail and wall, each failed a test.
-- 2026-12-25 **Review and repair.** An independent review found that the ledger could be shortened or rebuilt and still pass its chain check, that two real runs could fork it, that a half-finished post went unrecorded, that the fleet route request used the wrong field, and that two runbook steps would not work as written. Each is fixed with a test that fails without the fix; the runbook's ForecastBench advice now follows the wiki as it reads today. The reviewer planted 44 faults and 39 failed a test; which 5 survived did not reach the repair session.
+- 2026-12-25 **Review and repair.** An independent review found that the ledger could be shortened or rebuilt and still pass its chain check, that two real runs could fork it, that a half-finished post went unrecorded, that the fleet route request used the wrong field, and that two runbook steps would not work as written. Each is fixed with a test that fails without the fix; the runbook's ForecastBench advice now follows the wiki as it reads today. The reviewer planted 44 faults and 39 failed a test.
+- 2026-12-25 **Second repair.** The review's findings 9 to 15 reached a second pass. The five walls with no test each have one. A dry run on the fleet route can no longer spend without its own variable. `forecastbench validate` refuses a set under coverage, marking a set posted is all or none, the scorer says how many forecasts had no outcome and gives no figure when over 10% of due ones lack one, a refused Metaculus request no longer prints its answer, research refuses a redirect off its host, every action is pinned to a commit, and the prompt carries the close date (method-v2). 49 faults planted one at a time in a scratch copy each turned a test red.
 
 ## What is next and what is waiting on Krish
 
 - Next (2026-12-25): Krish creates the Metaculus bot account, adds its token as the secret `METACULUS_TOKEN`, and starts the `Metaculus run` workflow with every field left as it is (`docs/RUNBOOK.md`, steps 2 to 4). Proof: the run's log says `Mode: dry run, nothing is posted` and `Questions read` above zero, its artifact holds a ledger line per forecast, and the bot account on Metaculus shows no forecast.
 - Hold: a real ForecastBench round. Way out: a session adds a second public research source with a recorded fixture, then reads coverage on a full dry run with live research.
-- Hold: real forecasts on either platform. Way out: Control Center registers this caller with Krish's yes, a session reads the route's document again and makes one dry-run call (runbook step 5).
-- Open: the 5 planted faults that survived the review are not known here. Way out: get the list from the review and write a failing test for each.
-- Waiting on Krish: the ten decisions listed at the end of `docs/RUNBOOK.md`, the North Star among them.
+- Hold: real forecasts on either platform. Way out: Control Center registers the caller `forecasting-bot` with Krish's yes, Krish sets `ALLOW_PAID_MODEL_CALLS`, a session reads the route's document again and makes one dry-run call (runbook steps 5 and 6).
+- Waiting on Krish: the eleven decisions listed at the end of `docs/RUNBOOK.md`, the North Star among them.
 - North Star check (2026-12-25): recalibration proposed. No North Star is set; `docs/NORTH_STAR.md` proposes 300 resolved, third-party-scored questions beating always-0.5 by 28 June 2027, and Krish decides.
 
 ## Read next

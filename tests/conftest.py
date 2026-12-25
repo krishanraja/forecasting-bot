@@ -12,9 +12,10 @@ FIXTURES = Path(__file__).parent / "fixtures"
 REPO = Path(__file__).parent.parent
 KEYS = [
     "METACULUS_TOKEN",
-    "FORECAST_BOT_FLEET_BEARER",
+    "FLEET_MODEL_TOKEN",
     "CONTROL_CENTER_URL",
     "ALLOW_REAL_SUBMISSION",
+    "ALLOW_PAID_MODEL_CALLS",
     "FLEET_ROUTE_SHAPE_CONFIRMED",
     "OPENAI_API_KEY",
     "OPENROUTER_API_KEY",

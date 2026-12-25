@@ -54,13 +54,14 @@ def test_both_switches_with_the_fixture_model_are_still_refused(in_tmp, capsys):
 def test_the_fleet_route_is_refused_until_its_shape_is_confirmed(in_tmp, capsys):
     env = {
         config.VAR_CONTROL_CENTER_URL: "https://control.example",
-        config.VAR_FLEET_CALLER: "forecasting-bot",
         config.VAR_FLEET_MODEL: "cheap-model",
-        config.SECRET_FLEET_BEARER: "test-bearer-value-never-real",
+        config.SECRET_FLEET_MODEL_TOKEN: "test-token-value-never-real",
+        config.VAR_ALLOW_PAID_MODEL_CALLS: "true",
     }
     assert metaculus("--model-route", "fleet", env=env) == 2
     err = capsys.readouterr().err
-    assert "unverified" in err and "test-bearer-value-never-real" not in err
+    assert config.VAR_FLEET_ROUTE_CONFIRMED in err and "test-token-value-never-real" not in err
+    assert not (in_tmp / "out").exists()
 
 
 def test_reading_metaculus_without_a_token_is_refused_plainly(capsys):
@@ -129,9 +130,9 @@ def test_a_tampered_ledger_fails_verify_with_exit_2(in_tmp, capsys):
 
 FLEET = {
     config.VAR_CONTROL_CENTER_URL: "https://control.example",
-    config.VAR_FLEET_CALLER: "forecasting-bot",
-    config.SECRET_FLEET_BEARER: "test-bearer-value-never-real",
+    config.SECRET_FLEET_MODEL_TOKEN: "test-token-value-never-real",
     config.VAR_FLEET_ROUTE_CONFIRMED: "2026-12-25",
+    config.VAR_ALLOW_PAID_MODEL_CALLS: "true",
 }
 
 REAL = ["metaculus", "--questions-file", QUESTIONS, "--dry-run", "false"]  # live research: never reached here
@@ -141,7 +142,7 @@ def test_a_real_run_outside_the_workflow_is_refused_before_anything_is_written(i
     """Both switches and a real model route: still refused, because the ledger cannot be checked against main."""
     assert main([*REAL, "--model-route", "fleet"], env={**ALLOWED, **FLEET}) == 2
     err = capsys.readouterr().err
-    assert "DEFAULT_BRANCH is not set" in err and "test-bearer-value-never-real" not in err
+    assert "DEFAULT_BRANCH is not set" in err and "test-token-value-never-real" not in err
     assert not (in_tmp / "out").exists() and not (in_tmp / "ledger").exists()
 
 
@@ -261,3 +262,186 @@ def test_check_append_is_a_command_and_refuses_a_shortened_ledger(in_tmp, capsys
     assert main(["ledger", "verify"], env={}) == 0, "verify alone accepts the shortened file"
     assert main(["ledger", "check-append", "--base", str(longer)], env={}) == 2
     assert "lines were removed" in capsys.readouterr().err
+
+
+# The walls a reviewer found with no test (review finding 9), and the paid-call switch (finding 12).
+
+
+class _Answer:
+    status = 200
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self):
+        return (FIXTURES / "fleet" / "answer-from-document.json").read_bytes()
+
+
+@pytest.mark.parametrize("value", [None, "", "yes", "True", " true", "1"])
+@pytest.mark.parametrize("command", ["metaculus", "forecastbench"])
+def test_a_dry_run_on_the_fleet_route_is_refused_before_any_call_without_the_paid_calls_variable(
+    in_tmp, capsys, monkeypatch, value, command
+):
+    import urllib.request
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: pytest.fail("a paid model call was made"))
+    env = {k: v for k, v in FLEET.items() if k != config.VAR_ALLOW_PAID_MODEL_CALLS}
+    if value is not None:
+        env[config.VAR_ALLOW_PAID_MODEL_CALLS] = value
+    run = metaculus if command == "metaculus" else build
+    assert run("--model-route", "fleet", env=env) == 2, "dry_run is true and the route still costs money"
+    err = capsys.readouterr().err
+    assert config.VAR_ALLOW_PAID_MODEL_CALLS in err and "No model call was made" in err
+    assert ("is missing" in err) is (value is None)
+    assert not (in_tmp / "out").exists() and not (in_tmp / "ledger").exists()
+
+
+def test_the_submission_variable_does_not_stand_in_for_the_paid_calls_variable(in_tmp, capsys):
+    env = {k: v for k, v in FLEET.items() if k != config.VAR_ALLOW_PAID_MODEL_CALLS}
+    assert metaculus("--model-route", "fleet", "--dry-run", "false", env={**env, **ALLOWED}) == 2
+    assert config.VAR_ALLOW_PAID_MODEL_CALLS in capsys.readouterr().err
+
+
+def test_a_fleet_dry_run_with_the_variable_calls_the_route_and_counts_the_cost_it_reports(in_tmp, capsys, monkeypatch):
+    import urllib.request
+
+    requests = []
+    monkeypatch.setattr(urllib.request, "urlopen", lambda request, timeout: (requests.append(request), _Answer())[1])
+    assert metaculus("--model-route", "fleet", env=FLEET) == 0
+    out = capsys.readouterr().out
+    assert "dry run, nothing is posted" in out and "Model calls 3, counted cost 0.0060 USD of 0.25." in out
+    assert {r.full_url for r in requests} == {"https://control.example/api/models/forecasting-bot"}
+    assert requests[0].get_header("Authorization") == "Bearer test-token-value-never-real"
+    assert json.loads(requests[0].data)["job"] == "draft"
+    assert "test-token-value-never-real" not in out
+
+
+@pytest.fixture
+def as_a_real_run(monkeypatch):
+    """Everything a real run needs short of the wall under test: a model that is not a fixture, research that
+    finds a source, and a ledger with nothing pending. Each test then removes exactly one thing."""
+    from forecast_bot import cli
+    from forecast_bot.model_client import FixtureModelClient
+    from forecast_bot.research import Source
+
+    class RealishModel(FixtureModelClient):
+        is_fixture = False
+
+    class Found:
+        name = "found"
+
+        def research(self, question_text):
+            return [Source("https://en.wikipedia.org/wiki/Example", "Example", "2026-12-25T00:00:00Z")]
+
+    model = RealishModel(cli._fixture_reply, model_name="realish")
+    monkeypatch.setattr(cli, "make_model", lambda route, env: model)
+    monkeypatch.setattr(cli, "make_research", lambda name: Found())
+    monkeypatch.setattr(cli.pending, "refuse_if_pending", lambda *a, **k: 0)
+    return model
+
+
+NAMED = [
+    "--organization",
+    "Org",
+    "--model-organization",
+    "Org",
+    "--model-name",
+    "alpha",
+    "--confirm-model-name",
+    "alpha",
+]
+SUBMISSION = "out/forecastbench/submission/2026-12-20.org.1.json"
+
+
+def real_build(*extra):
+    return build("--dry-run", "false", "--research", "wikipedia", *extra, env=ALLOWED)
+
+
+def test_a_real_run_on_fixture_research_is_refused_on_both_commands(in_tmp, capsys, as_a_real_run):
+    assert build("--dry-run", "false", *NAMED, env=ALLOWED) == 2, "build() asks for fixture research"
+    assert "fixture research are never submitted" in capsys.readouterr().err
+    real = ["metaculus", "--dry-run", "false", "--research", "fixture", "--tournament", "bot-testing-area"]
+    assert main(real, env={**ALLOWED, config.SECRET_METACULUS_TOKEN: "t"}) == 2
+    assert "fixture research are never submitted" in capsys.readouterr().err
+    assert as_a_real_run.prompts == [], "the model is never asked"
+    assert not (in_tmp / "out").exists() and not (in_tmp / "ledger").exists()
+
+
+def test_a_real_run_from_a_questions_file_is_refused_and_writes_nothing(in_tmp, capsys, as_a_real_run):
+    args = ["metaculus", "--questions-file", QUESTIONS, "--dry-run", "false", "--research", "wikipedia"]
+    assert main(args, env=ALLOWED) == 2
+    assert "questions read from a file are never submitted" in capsys.readouterr().err
+    assert as_a_real_run.prompts == []
+    assert not (in_tmp / "out").exists() and not (in_tmp / "ledger").exists()
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        ["--model-name", "alpha", "--confirm-model-name", "alpha-2"],
+        ["--model-name", "alpha", "--confirm-model-name", "Alpha"],
+        ["--model-name", "alpha"],
+        ["--confirm-model-name", "alpha"],
+        [],
+    ],
+)
+def test_a_real_build_needs_the_permanent_model_name_twice_identically(in_tmp, capsys, as_a_real_run, names):
+    assert real_build("--organization", "Org", "--model-organization", "Org", *names) == 2
+    assert "give it twice, identically" in capsys.readouterr().err
+    assert as_a_real_run.prompts == [], "nothing is forecast under a name that was not confirmed"
+    assert not (in_tmp / "out").exists() and not (in_tmp / "ledger").exists()
+
+
+def test_a_real_build_with_the_name_given_twice_carries_exactly_that_name(in_tmp, capsys, as_a_real_run):
+    assert real_build(*NAMED) == 0
+    forecast_set = json.loads((in_tmp / SUBMISSION).read_text())
+    assert forecast_set["model"] == "alpha" and forecast_set["organization"] == "Org"
+    assert Ledger(in_tmp / "ledger" / "forecasts.jsonl").verify() == 119
+
+
+def _without_market_forecasts(path, count):
+    forecast_set = json.loads(path.read_text())
+    drop = [f for f in forecast_set["forecasts"] if f["resolution_date"] is None][:count]
+    forecast_set["forecasts"] = [f for f in forecast_set["forecasts"] if f not in drop]
+    short = path.parent.parent / f"short-by-{count}.json"
+    short.write_text(json.dumps(forecast_set))
+    return str(short)
+
+
+def test_validate_refuses_a_well_formed_set_that_is_under_coverage(in_tmp, capsys):
+    assert build() == 0
+    path = in_tmp / "out" / "forecastbench" / "dry-run" / "2026-12-20.dry-run-not-for-submission.1.json"
+    validate = ["forecastbench", "validate", "--question-set", QUESTION_SET, "--forecast-set"]
+    capsys.readouterr()
+    assert main([*validate, _without_market_forecasts(path, 2)], env={}) == 2, "18 of 20 is 90%"
+    said = capsys.readouterr()
+    assert "Coverage, market questions: 18 of 20." in said.out and "Valid" not in said.out
+    assert "market question coverage is 90.0%" in said.err
+    assert main([*validate, _without_market_forecasts(path, 1)], env={}) == 0, "19 of 20 is 95%, the floor"
+    assert "Valid against the ForecastBench forecast set format" in capsys.readouterr().out
+
+
+def test_marking_a_forecast_set_posted_marks_all_of_it_or_none_of_it(in_tmp, capsys, as_a_real_run):
+    assert real_build(*NAMED) == 0
+    ledger_path = in_tmp / "ledger" / "forecasts.jsonl"
+    before = ledger_path.read_bytes()
+    forecast_set = json.loads((in_tmp / SUBMISSION).read_text())
+    forecast_set["forecasts"][-1]["forecast"] = 0.6  # the last one: every forecast before it matches the ledger
+    wrong = in_tmp / "wrong.json"
+    wrong.write_text(json.dumps(forecast_set))
+    mark = ["forecastbench", "mark-posted", "--question-set", QUESTION_SET, "--posted-at", "2027-01-03T18:00:00Z"]
+    assert main([*mark, "--forecast-set", str(wrong)], env={}) == 2
+    assert "Nothing was marked" in capsys.readouterr().err
+    assert ledger_path.read_bytes() == before, "118 forecasts matched, and none of them may be marked"
+    assert main([*mark, "--forecast-set", str(in_tmp / SUBMISSION)], env={}) == 0
+    out = capsys.readouterr().out
+    assert "Marked 119 forecasts" in out and "open a pull request" in out
+    ledger = Ledger(ledger_path)
+    assert ledger.verify() == 238 and len(ledger.posted_forecasts()) == 119
+    assert ledger_path.read_bytes().startswith(before)
+    after = ledger_path.read_bytes()
+    assert main([*mark, "--forecast-set", str(in_tmp / SUBMISSION)], env={}) == 2, "never marked twice"
+    assert ledger_path.read_bytes() == after

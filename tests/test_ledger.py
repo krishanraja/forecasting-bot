@@ -214,3 +214,49 @@ def test_the_head_is_the_hash_of_the_last_line(tmp_path):
     assert second["prev"] != first["prev"] and ledger.head() != second["prev"] and len(ledger.head()) == 64
     third = ledger.append_forecast(entry(question_id="q3"))
     assert third["prev"] != ledger.head()
+
+
+def test_a_line_rewritten_out_of_canonical_form_fails_verify_even_as_the_last_line(tmp_path):
+    """The chain covers a line only through the line after it, so the last line needs this check of its own."""
+    path = tmp_path / "l.jsonl"
+    ledger = Ledger(path)
+    ledger.append_forecast(entry("q1"))
+    ledger.append_forecast(entry("q2"))
+    first, last = path.read_text().splitlines()
+    same_record = json.loads(last)
+    for rewritten in (
+        json.dumps(same_record),  # the same fields and values, spaced as a hand or an editor would
+        json.dumps(dict(reversed(same_record.items())), separators=(",", ":")),  # keys in another order
+        last + " ",
+    ):
+        assert json.loads(rewritten) == same_record
+        path.write_text(first + "\n" + rewritten + "\n")
+        with pytest.raises(LedgerError, match="line 2 is not in canonical form"):
+            Ledger(path).verify()
+    path.write_text(first + "\n" + last + "\n")
+    assert Ledger(path).verify() == 2
+
+
+def test_several_forecasts_are_marked_posted_together_or_not_at_all(tmp_path):
+    path = tmp_path / "l.jsonl"
+    ledger = Ledger(path)
+    ids = [ledger.append_forecast(entry(f"q{i}"))["entry_id"] for i in range(3)]
+    dry = ledger.append_forecast(entry("q9", dry_run=True))["entry_id"]
+    before = path.read_bytes()
+    for bad in ([*ids, "not-in-the-ledger"], [*ids, dry], [*ids, ids[0]]):
+        with pytest.raises(LedgerError):
+            ledger.append_posted_many(bad, posted_at="2026-12-25T00:00:02Z", via="test")
+        assert path.read_bytes() == before, "three were good, and none of them may be written"
+    assert len(ledger.append_posted_many(ids, posted_at="2026-12-25T00:00:02Z", via="test")) == 3
+    assert Ledger(path).verify() == 7 and len(ledger.posted_forecasts()) == 3
+    with pytest.raises(AlreadyPostedError):
+        ledger.append_posted_many([ids[1]], posted_at="2026-12-25T00:00:03Z", via="test")
+
+
+def test_resolves_by_is_a_date_or_nothing(tmp_path):
+    ledger = Ledger(tmp_path / "l.jsonl")
+    assert ledger.append_forecast(entry("q1"))["resolves_by"] is None
+    assert ledger.append_forecast(entry("q2", resolves_by="2027-01-31"))["resolves_by"] == "2027-01-31"
+    with pytest.raises(LedgerError, match="resolves_by"):
+        ledger.append_forecast(entry("q3", resolves_by="next spring"))
+    assert ledger.verify() == 2

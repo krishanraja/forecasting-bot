@@ -18,6 +18,16 @@ dataset question move together. The same seed gives the same interval.
 
 Under MIN_RESOLVED_TO_SCORE resolved questions the scorer says "too few resolved questions" and gives no
 interval and no verdict.
+
+A forecast with no outcome is left out of every figure, and the report says how many were. A forecast is "due"
+when it has an outcome, or when the date it carries (the resolution date of a ForecastBench dataset question,
+or `resolves_by`, the close or resolution date the question itself gave) is today or earlier. When more than
+MAX_DUE_WITHOUT_OUTCOME (10%) of the due forecasts have no outcome, no skill figure is printed at all: outcomes
+are typed in by hand, and a score over only the ones someone chose to type in can flatter. A forecast that
+carries no date cannot be told to be due, and the report counts those apart.
+
+The interval treats questions as independent. Questions that hang on the same event, the same market or the
+same week move together, so the true interval is wider than the one printed. The report says so.
 """
 
 from __future__ import annotations
@@ -26,6 +36,7 @@ import hashlib
 import json
 import random
 from dataclasses import dataclass
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +48,11 @@ FORECASTBENCH = "forecastbench"
 ALWAYS_HALF = "always 0.5"
 COMMUNITY = "community prediction"  # Metaculus, at the moment the forecast was made
 FREEZE_VALUE = "market value at freeze, about 10 days before the due date (ForecastBench market questions)"
+WITHHELD = "no skill figure"
+CORRELATION_NOTE = (
+    "Note: the interval treats every question as independent. Questions that hang on the same event, the same "
+    "market or the same week move together, so the interval shown is too narrow."
+)
 FREEZE_NOTE = (
     "Note: the value at freeze is shown to the model in its prompt. Beating always 0.5 on ForecastBench market "
     "questions can be done by repeating it, and shows no foresight."
@@ -176,9 +192,20 @@ def load_resolutions(path: str | Path) -> dict[Key, int]:
 
 
 def score_ledger(
-    ledger: Ledger, outcomes: dict[Key, int], *, include_dry_run: bool = False, minimum: int | None = None
+    ledger: Ledger,
+    outcomes: dict[Key, int],
+    *,
+    include_dry_run: bool = False,
+    minimum: int | None = None,
+    today: date | None = None,
+    max_missing: float = config.MAX_DUE_WITHOUT_OUTCOME,
 ) -> dict[str, Any]:
-    """Posted forecasts only, unless include_dry_run, which scores the latest dry-run forecast per key as practice."""
+    """Posted forecasts only, unless include_dry_run, which scores the latest dry-run forecast per key as practice.
+
+    Forecasts with no outcome are counted, never dropped in silence, and too many of them among the due
+    forecasts withholds every skill figure (see the module docstring).
+    """
+    this_day = (today or datetime.now(UTC).date()).isoformat()
     if include_dry_run:
         latest: dict[Key, dict[str, Any]] = {}
         for record in ledger.forecasts():
@@ -191,10 +218,18 @@ def score_ledger(
     fb_dataset: list[Scored] = []
     community: list[Scored] = []
     freeze: list[Scored] = []
+    due = due_without_outcome = undated_without_outcome = 0
     for record in forecasts:
         key: Key = (record["platform"], record["question_id"], record["resolution_date"])
+        due_on = record["resolution_date"] or record.get("resolves_by")
         if key not in outcomes:
+            if due_on is None:
+                undated_without_outcome += 1
+            elif due_on <= this_day:
+                due += 1
+                due_without_outcome += 1
             continue
+        due += 1
         cluster = f"{record['platform']}:{record['question_id']}"
         against_half = Scored(cluster, record["probability"], 0.5, outcomes[key])
         half.append(against_half)
@@ -212,16 +247,47 @@ def score_ledger(
             compare(fb_dataset, f"{ALWAYS_HALF}, ForecastBench dataset questions", minimum=floor),
             compare(freeze, FREEZE_VALUE, minimum=floor),
         ]
+    share_missing = due_without_outcome / due if due else 0.0
+    withheld = share_missing > max_missing
+    if withheld:
+        # Every figure goes, not only the headline: each comparison rests on the same thinned-out outcomes.
+        comparisons = [
+            Comparison(
+                baseline=c.baseline,
+                resolved_questions=c.resolved_questions,
+                resolved_forecasts=c.resolved_forecasts,
+                verdict=f"{WITHHELD}: too many due forecasts have no outcome",
+            )
+            for c in comparisons
+        ]
     return {
         "scope": "practice: dry-run forecasts included" if include_dry_run else "posted forecasts only",
         "forecasts_in_scope": len(forecasts),
         "unresolved": len(forecasts) - len(half),
+        "due": due,
+        "due_without_outcome": due_without_outcome,
+        "undated_without_outcome": undated_without_outcome,
+        "share_of_due_without_outcome": share_missing,
+        "max_share_without_outcome": max_missing,
+        "withheld": withheld,
         "comparisons": comparisons,
     }
 
 
 def render(result: dict[str, Any]) -> str:
-    lines = [f"Scope: {result['scope']}. {result['forecasts_in_scope']} forecasts, {result['unresolved']} unresolved."]
+    lines = [
+        f"Scope: {result['scope']}. {result['forecasts_in_scope']} forecasts.",
+        f"No outcome: {result['unresolved']} of {result['forecasts_in_scope']} forecasts had no outcome and are "
+        f"left out of every figure below. Of the {result['due']} that are due (they have an outcome, or the date "
+        f"the question gave has passed), {result['due_without_outcome']} have none. "
+        f"{result['undated_without_outcome']} more carry no date, so it cannot be told whether they are due.",
+    ]
+    if result["withheld"]:
+        lines.append(
+            f"No skill figure is given: {result['share_of_due_without_outcome']:.0%} of the due forecasts have no "
+            f"outcome, and more than {result['max_share_without_outcome']:.0%} is too many. A score over only the "
+            "outcomes that were typed in can flatter. Add the missing outcomes to the resolutions file and score again."
+        )
     for c in result["comparisons"]:
         if c.brier is None:
             lines.append(f"Against {c.baseline}: {c.verdict}.")
@@ -231,6 +297,8 @@ def render(result: dict[str, Any]) -> str:
             f"questions ({c.resolved_forecasts} forecasts). Difference {c.difference:+.4f}, {c.level:.0%} interval "
             f"{c.lower:+.4f} to {c.upper:+.4f} ({c.iterations} seeded draws). {c.verdict[0].upper()}{c.verdict[1:]}."
         )
+    if any(c.brier is not None for c in result["comparisons"]):
+        lines.append(CORRELATION_NOTE)
     if any(c.baseline == FREEZE_VALUE for c in result["comparisons"]):
         lines.append(FREEZE_NOTE)
     return "\n".join(lines)

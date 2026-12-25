@@ -307,3 +307,24 @@ def test_the_freeze_value_is_recorded_for_market_questions_only(question_set_pay
     for record in ledger.records():
         if record["resolution_date"] is not None:
             assert record["community_prediction"] is None
+
+
+def test_the_prompt_carries_the_markets_own_criteria_and_its_close_date_where_the_set_gives_them(
+    question_set_payload, tmp_path
+):
+    qs = fb.parse_question_set(question_set_payload)
+    model = FixtureModelClient(reply)
+    _, _, ledger = forecast(qs, tmp_path, model=model)
+    first = qs.questions[0]
+    assert first.source == "kalshi" and first.closes == "2026-12-31" and first.market_criteria
+    prompt = model.prompts[0]
+    assert first.resolution_criteria in prompt
+    assert f"The market's own resolution criteria: {first.market_criteria}" in prompt
+    assert "The question closes on: 2026-12-31\n" in prompt
+    dataset = next(i for i, q in enumerate(qs.questions) if not q.is_market)
+    assert qs.questions[dataset].closes is None and qs.questions[dataset].market_criteria == ""
+    assert "closes on" not in model.prompts[dataset] and "market's own" not in model.prompts[dataset]
+    assert "N/A" not in model.prompts[dataset].split("Public sources")[0].split("How it resolves:")[1]
+    by_date = {r["question_id"]: r["resolves_by"] for r in ledger.records() if r["resolution_date"] is None}
+    assert by_date[first.ledger_id] == "2026-12-31"
+    assert all(r["resolves_by"] is None for r in ledger.records() if r["resolution_date"] is not None)

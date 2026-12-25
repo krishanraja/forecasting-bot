@@ -151,3 +151,69 @@ def test_requests_from_many_threads_go_one_at_a_time_with_the_pause_between_them
         thread.join()
     assert most[0] == 1, "two requests were in flight at once, so the spacing does not hold"
     assert len(pauses) == 5, "every request after the first waits"
+
+
+class _Network(__import__("urllib.request").request.HTTPSHandler):
+    """Stands in for the network under the real opener: each URL answers what the table says. No socket."""
+
+    def __init__(self, table):
+        super().__init__()
+        self.table, self.asked = table, []
+
+    def https_open(self, request):
+        import email
+        import io
+        import urllib.response
+
+        self.asked.append(request.full_url)
+        status, location, body = self.table[request.full_url]
+        headers = email.message_from_string(f"Location: {location}\n\n" if location else "\n")
+        answer = urllib.response.addinfourl(io.BytesIO(body), headers, request.full_url, status)
+        answer.msg = "Found" if location else "OK"
+        return answer
+
+
+START = "https://en.wikipedia.org/w/api.php?x=1"
+
+
+def _fetch_through(monkeypatch, table):
+    """fetch_public exactly as a run calls it, with only the network underneath swapped out."""
+    from forecast_bot import research
+
+    network = _Network(table)
+    monkeypatch.setattr(research, "_OPENER", research.build_opener(network))
+    return network, lambda url: fetch_public(url, sleep=lambda s: None)
+
+
+@pytest.mark.parametrize(
+    "elsewhere",
+    [
+        "https://private.example/secret",
+        "https://en.wikipedia.org.evil.example/w/api.php",
+        "http://en.wikipedia.org/w/api.php?x=1",
+        "https://control-center.example/api/models/forecasting-bot",
+    ],
+)
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_a_redirect_off_the_allowed_host_is_refused_and_never_followed(monkeypatch, elsewhere, status):
+    network, fetch = _fetch_through(
+        monkeypatch, {START: (status, elsewhere, b""), elsewhere: (200, None, b"private text")}
+    )
+    with pytest.raises(ResearchError, match="refused"):
+        fetch(START)
+    assert network.asked == [START], "the second request must never be made"
+
+
+def test_a_redirect_that_stays_on_the_allowed_host_is_followed(monkeypatch):
+    onward = "https://en.wikipedia.org/w/api.php?x=2"
+    network, fetch = _fetch_through(monkeypatch, {START: (302, onward, b""), onward: (200, None, b"{}")})
+    assert fetch(START) == b"{}" and network.asked == [START, onward]
+
+
+def test_the_opener_every_research_read_uses_is_the_one_that_checks_redirects():
+    import urllib.request
+
+    from forecast_bot import research
+
+    redirectors = [h for h in research._OPENER.handlers if isinstance(h, urllib.request.HTTPRedirectHandler)]
+    assert [type(h) for h in redirectors] == [research._PublicRedirectsOnly]

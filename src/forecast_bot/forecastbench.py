@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config
-from .forecaster import ask, binary_prompt, parse_dated_probabilities, parse_probability
+from .forecaster import ask, binary_prompt, day_of, parse_dated_probabilities, parse_probability
 from .guardrails import BudgetExceededError, RunBudget, clip_probability, require_coverage
 from .ledger import ForecastEntry, Ledger, question_text_hash, utc_now
 from .model_client import ModelClient
@@ -69,6 +69,8 @@ class Question:
     freeze_value: str
     freeze_explanation: str
     resolution_dates: tuple[str, ...]  # empty for a market question
+    market_criteria: str = ""  # the market's own resolution criteria, when the question carries them
+    closes: str | None = None  # the day the market closes, YYYY-MM-DD, when the question carries it
 
     @property
     def is_market(self) -> bool:
@@ -151,9 +153,25 @@ def parse_question_set(payload: Any) -> QuestionSet:
                 freeze_value=str(item["freeze_datetime_value"]),
                 freeze_explanation=item["freeze_datetime_value_explanation"],
                 resolution_dates=tuple(dates),
+                market_criteria=_given(item.get("market_info_resolution_criteria")),
+                closes=day_of(item.get("market_info_close_datetime")),
             )
         )
     return QuestionSet(forecast_due_date=due, name=name, questions=tuple(questions))
+
+
+def _given(value: object) -> str:
+    """ForecastBench writes "N/A" where a question has nothing to say."""
+    return value.strip() if isinstance(value, str) and value.strip() and value.strip() != "N/A" else ""
+
+
+def criteria_for(question: Question) -> str:
+    """How the question resolves, as the model is told: the set's wording, then the market's own where given."""
+    parts = [question.resolution_criteria]
+    if question.market_criteria:
+        parts.append(f"The market's own resolution criteria: {question.market_criteria}")
+    parts.append(f"Value when the set was frozen: {question.freeze_value} ({question.freeze_explanation})")
+    return "\n".join(parts)
 
 
 def load_question_set(path: str | Path) -> QuestionSet:
@@ -198,11 +216,11 @@ def forecast_question_set(
             prompt = binary_prompt(
                 question=render_question(question, due),
                 background="" if question.background == "N/A" else question.background,
-                criteria=f"{question.resolution_criteria}\nValue when the set was frozen: {question.freeze_value} "
-                f"({question.freeze_explanation})",
+                criteria=criteria_for(question),
                 sources=sources,
                 today=today,
                 dates=None if question.is_market else list(question.resolution_dates),
+                closes=question.closes,
             )
             reply = ask(model, budget, prompt, sources, question.ledger_id)
             if question.is_market:
@@ -224,6 +242,7 @@ def forecast_question_set(
                         dry_run=dry_run,
                         run_id=run_id,
                         community_prediction=question.community_prediction(),
+                        resolves_by=question.closes if question.is_market else None,
                     )
                 )
                 forecasts.append(

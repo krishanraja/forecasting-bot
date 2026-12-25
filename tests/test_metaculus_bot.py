@@ -254,3 +254,141 @@ def test_a_capped_route_is_asked_once_and_never_again_in_the_run(tmp_path):
     assert budget.closed_reason and "429" in budget.closed_reason
     assert Capped.calls == 1, "after one cap answer the other questions must not call the route"
     assert list(ledger.records()) == [] and fake.predictions == []
+
+
+def dated_question(**extra):
+    from datetime import UTC, datetime
+
+    fields = json.loads((FIXTURES / "metaculus" / "questions.json").read_text("utf-8"))[0]
+    return BinaryQuestion(
+        **{**fields, **extra},
+        close_time=datetime(2026, 12, 30, 23, 0, tzinfo=UTC),
+        scheduled_resolution_time=datetime(2027, 1, 2, 12, 0, tzinfo=UTC),
+    )
+
+
+def test_the_prompt_carries_the_resolution_criteria_and_the_dates_the_question_gives(tmp_path):
+    bot, _, ledger = make(tmp_path, submit=False)
+    run(bot, [dated_question(fine_print="Counts only if signed by the President.")])
+    prompt = bot._model.prompts[0]
+    assert "How it resolves:\nResolves Yes if such a law is passed before January 1, 2027." in prompt
+    assert "Counts only if signed by the President." in prompt
+    assert "The question closes on: 2026-12-30\nIt resolves by: 2027-01-02\n" in prompt
+    assert next(ledger.records())["resolves_by"] == "2027-01-02"
+
+
+def test_a_question_that_carries_no_date_is_given_none_in_the_prompt(tmp_path):
+    bot, _, ledger = make(tmp_path, submit=False)
+    run(bot, questions()[:1])
+    prompt = bot._model.prompts[0]
+    assert "closes on" not in prompt and "resolves by" not in prompt and "None" not in prompt
+    assert next(ledger.records())["resolves_by"] is None
+
+
+def test_the_prompt_is_pinned_so_a_change_of_wording_is_a_change_of_method():
+    """These hashes are of the whole prompt under method-v2. If one moves, the prompt changed: bump
+    METHOD_VERSION (AGENTS.md rule 7) and only then write the new hash here."""
+    import hashlib
+    from datetime import date
+
+    from forecast_bot.forecaster import binary_prompt
+
+    def pinned(**extra):
+        prompt = binary_prompt(
+            question="Will it rain in the fixture town before 2027?",
+            background="A made-up question.",
+            criteria="Resolves Yes if rain is recorded.",
+            sources=[SOURCE],
+            today=date(2026, 12, 25),
+            **extra,
+        )
+        return hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+
+    assert config.METHOD_VERSION == "method-v2"
+    assert pinned() == PROMPT_HASHES["no dates"]
+    assert pinned(closes="2026-12-30", resolves="2027-01-02") == PROMPT_HASHES["close and resolution dates"]
+    assert pinned(dates=["2027-01-19", "2027-03-20"], closes="2026-12-31") == PROMPT_HASHES["dated answers"]
+
+
+PROMPT_HASHES = {
+    "no dates": "5bb18b634bc4fa11a7fe42ce8185e6d9b029a1fad1964435dce043775dd60b5d",
+    "close and resolution dates": "76fbb9554e49ca203b1370c87797575cd6c3d6ecccac33ce3b1b6bd577137f19",
+    "dated answers": "0ea1c23c90ea16e5fa87201573efe7d5e4435ca8e4414121b5a09820a1b90d12",
+}
+
+LEAK = "csrf-and-token-looking-text-that-must-not-reach-a-public-log"
+
+
+def metaculus_refusal(status=403):
+    import requests
+
+    response = requests.Response()
+    response.status_code, response.reason, response.url = status, "Forbidden", "https://www.metaculus.com/api/x/"
+    response._content = json.dumps({"detail": LEAK}).encode()
+    return response
+
+
+def test_a_post_metaculus_refuses_says_the_status_code_and_never_the_body(tmp_path):
+    import requests
+
+    class Refusing(FakeMetaculus):
+        def post_binary_question_prediction(self, question_id, prediction_in_decimal):
+            response = metaculus_refusal(403)
+            raise requests.exceptions.HTTPError(f"HTTPError. Response text: {response.text}", response=response)
+
+    bot, fake, ledger = make(tmp_path, submit=True)
+    bot.metaculus_client = Refusing(tmp_path / "ledger.jsonl")
+    reports = run(bot, questions()[:1])
+    error = reports[0]
+    assert isinstance(error, BaseException)
+    chain, seen = [], error
+    while seen is not None:
+        chain.append(f"{seen!r} {seen}")
+        seen = seen.__cause__ or (None if seen.__suppress_context__ else seen.__context__)
+    assert "HTTP 403" in str(error) and "Nothing was posted" in str(error)
+    assert all(LEAK not in text for text in chain), "a traceback would print every error in the chain"
+    assert [r["kind"] for r in ledger.records()] == ["forecast"]
+
+
+def test_a_failed_comment_warns_with_the_status_code_and_never_the_body(tmp_path):
+    import requests
+
+    class NoComments(FakeMetaculus):
+        def post_question_comment(self, post_id, comment):
+            raise requests.exceptions.HTTPError(f"Response text: {LEAK}", response=metaculus_refusal(429))
+
+    bot, fake, ledger = make(tmp_path, submit=True)
+    bot.metaculus_client = NoComments(tmp_path / "ledger.jsonl")
+    run(bot, questions()[:1])
+    assert len(bot.warnings) == 1 and "comment failed (HTTP 429)" in bot.warnings[0] and LEAK not in bot.warnings[0]
+
+
+def test_forecasting_tools_own_log_line_for_a_refused_request_loses_its_body(caplog):
+    """forecasting-tools logs the whole answer before it raises. That line goes to the runner log, which is public."""
+    import logging
+
+    import requests
+    from forecasting_tools.util.misc import raise_for_status_with_additional_info
+
+    with caplog.at_level(logging.DEBUG), pytest.raises(requests.exceptions.HTTPError):
+        raise_for_status_with_additional_info(metaculus_refusal(403))
+    assert caplog.records, "the library still logs a line"
+    assert LEAK not in caplog.text
+    assert "Metaculus answered HTTP 403. The body of its answer is not printed." in caplog.text
+
+
+def test_metaculus_failing_to_be_read_is_a_plain_refusal_with_no_body(tmp_path, monkeypatch, capsys):
+    import forecasting_tools
+    import requests
+
+    from forecast_bot.cli import main
+
+    def refuse(self, tournament):
+        response = metaculus_refusal(401)
+        raise requests.exceptions.HTTPError(f"Response text: {response.text}", response=response)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(forecasting_tools.MetaculusClient, "get_all_open_questions_from_tournament", refuse)
+    assert main(["metaculus", "--research", "fixture"], env={config.SECRET_METACULUS_TOKEN: "t"}) == 2
+    said = capsys.readouterr()
+    assert "Metaculus could not be read (HTTP 401)" in said.err and LEAK not in said.err + said.out

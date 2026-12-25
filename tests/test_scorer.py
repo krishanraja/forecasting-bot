@@ -1,11 +1,14 @@
 import json
+from datetime import date
 
 import pytest
 
 from forecast_bot import config
 from forecast_bot.ledger import ForecastEntry, Ledger
 from forecast_bot.scorer import (
+    CORRELATION_NOTE,
     TOO_FEW,
+    WITHHELD,
     Scored,
     brier,
     compare,
@@ -119,6 +122,9 @@ def test_scoring_the_ledger_end_to_end(tmp_path):
     assert community.resolved_questions == 5 and community.verdict.startswith(TOO_FEW)
     text = render(result)
     assert "Against always 0.5: Brier 0.0100 against 0.2500 on 36 questions" in text
+    assert "No outcome: 4 of 40 forecasts had no outcome" in text
+    assert "4 more carry no date" in text and result["withheld"] is False
+    assert CORRELATION_NOTE in text and "too narrow" in CORRELATION_NOTE
     assert "Against community prediction: too few resolved questions: 5 resolved, 30 needed" in text
 
 
@@ -187,3 +193,72 @@ def test_a_metaculus_only_ledger_is_not_given_forecastbench_lines(tmp_path):
     result = score_ledger(ledger, {})
     assert [c.baseline for c in result["comparisons"]] == ["always 0.5", "community prediction"]
     assert "freeze" not in render(result)
+
+
+def _dated_ledger(tmp_path, n, resolves_by="2027-01-31"):
+    ledger = Ledger(tmp_path / "dated.jsonl")
+    for i in range(n):
+        record = ledger.append_forecast(
+            ForecastEntry(
+                platform="metaculus",
+                question_id=str(i),
+                question_text_sha256="h",
+                probability=0.9 if i % 2 else 0.1,
+                model="m",
+                sources=[SOURCE],
+                created_at="2026-12-25T00:00:00Z",
+                method_version=config.METHOD_VERSION,
+                dry_run=False,
+                run_id="r",
+                resolves_by=resolves_by,
+            )
+        )
+        ledger.append_posted(record["entry_id"], posted_at="2026-12-25T00:00:01Z", via="test")
+    return ledger
+
+
+AFTER, BEFORE = date(2027, 2, 1), date(2027, 1, 30)
+
+
+def test_the_share_of_due_forecasts_that_may_lack_an_outcome_is_stated_and_is_ten_percent():
+    assert config.MAX_DUE_WITHOUT_OUTCOME == 0.10
+
+
+def test_forecasts_with_no_outcome_are_counted_in_the_report_not_dropped_in_silence(tmp_path):
+    ledger = _dated_ledger(tmp_path, 40)
+    result = score_ledger(ledger, {("metaculus", str(i), None): i % 2 for i in range(36)}, today=AFTER)
+    assert (result["unresolved"], result["due"], result["due_without_outcome"]) == (4, 40, 4)
+    text = render(result)
+    assert "No outcome: 4 of 40 forecasts had no outcome" in text
+    assert "Of the 40 that are due" in text and ", 4 have none." in text
+    assert result["withheld"] is False, "4 of 40 is 10%, which is the most allowed"
+    assert "Brier 0.0100" in text
+
+
+def test_no_skill_figure_is_printed_when_too_many_due_forecasts_lack_an_outcome(tmp_path):
+    ledger = _dated_ledger(tmp_path, 40)
+    result = score_ledger(ledger, {("metaculus", str(i), None): i % 2 for i in range(35)}, today=AFTER)
+    assert result["withheld"] is True and result["due_without_outcome"] == 5, "5 of 40 is 12.5%"
+    assert all(c.brier is None and c.lower is None and c.difference is None for c in result["comparisons"])
+    assert all(c.verdict.startswith(WITHHELD) for c in result["comparisons"])
+    text = render(result)
+    assert "No skill figure is given: 12% of the due forecasts have no outcome" in text
+    assert "more than 10% is too many" in text
+    assert "Brier" not in text and "interval" not in text and "better than" not in text
+
+
+def test_a_forecast_whose_date_has_not_come_is_not_counted_as_missing(tmp_path):
+    ledger = _dated_ledger(tmp_path, 40)
+    result = score_ledger(ledger, {("metaculus", str(i), None): i % 2 for i in range(30)}, today=BEFORE)
+    assert (result["due"], result["due_without_outcome"], result["withheld"]) == (30, 0, False)
+    assert "No outcome: 10 of 40 forecasts had no outcome" in render(result)
+
+
+def test_a_forecastbench_resolution_date_is_the_date_a_dataset_forecast_is_due(tmp_path):
+    ledger = _forecastbench_ledger(tmp_path, 160)  # dataset questions are for 2027-01-20; market ones carry no date
+    outcomes = {("forecastbench", f"src:{i}", "2027-01-20"): 1 for i in range(160) if i % 4 and i < 120}
+    late = score_ledger(ledger, outcomes, today=date(2027, 1, 21))
+    assert (late["due"], late["due_without_outcome"], late["undated_without_outcome"]) == (120, 30, 40)
+    assert late["withheld"] is True
+    early = score_ledger(ledger, outcomes, today=date(2027, 1, 19))
+    assert (early["due"], early["due_without_outcome"], early["withheld"]) == (90, 0, False)
