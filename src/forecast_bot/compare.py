@@ -13,7 +13,10 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-MIN_FORECASTERS = 30  # a question's crowd must be at least this many people
+MIN_VOLUME_USD = 10_000  # traded on a question, or its price is a few people's guess
+RESOLVES_AFTER_DAYS = 14
+SEED = "compare-v1"
+DEFAULT_QUESTION_SET = "2026-12-20-llm.json"
 RESOLVES_WITHIN_DAYS = 365
 MIN_QUESTIONS = 20
 MAX_MEAN_GAP = 0.08

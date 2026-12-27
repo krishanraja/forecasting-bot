@@ -3,12 +3,12 @@
 import json
 import threading
 import time
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
 from conftest import FIXTURES
-from forecast_bot import compare, config
+from forecast_bot import compare, config, crowd
 from forecast_bot.cli import main
 from forecast_bot.forecaster import binary_prompt, call_model, days_left
 from forecast_bot.guardrails import BudgetExceededError, RunBudget
@@ -255,3 +255,97 @@ def test_the_paid_route_is_refused_without_its_switch(tmp_path, monkeypatch, cap
     monkeypatch.chdir(tmp_path)
     assert main(["compare", "--model-route", "fleet", "--questions-file", QUESTIONS], env={}) == 2
     assert config.VAR_ALLOW_PAID_MODEL_CALLS in capsys.readouterr().err and not (tmp_path / "out").exists()
+
+
+# The crowd's questions
+
+NOW = datetime(2026, 12, 27, tzinfo=UTC)
+BENCH = json.loads((FIXTURES / "forecastbench" / "2026-12-20-llm.excerpt.json").read_text("utf-8"))
+
+
+def listed(text, days=60, source="polymarket"):
+    closes = (NOW + timedelta(days=days)).isoformat()
+    return {
+        "id": text,
+        "source": source,
+        "question": text,
+        "url": "https://polymarket.com/market/x",
+        "market_info_close_datetime": closes,
+        "market_info_resolution_criteria": "By gauge.",
+        "freeze_datetime_value": "0.77",
+    }
+
+
+def priced(item, chance=0.31, **changed):
+    market = {
+        "conditionId": item["id"],
+        "closed": False,
+        "volumeNum": 50_000,
+        "outcomes": '["Yes", "No"]',
+        "outcomePrices": json.dumps([str(chance), str(1 - chance)]),
+    }
+    return {**market, **changed}
+
+
+def served(items, markets):
+    def read(url):
+        return json.dumps({"questions": items} if url.startswith(crowd.SETS) else markets).encode()
+
+    return read
+
+
+def test_only_live_prices_are_used_and_the_old_one_never_reaches_the_model():
+    item = listed("Will the Danube freeze in Vienna?")
+    (only,) = crowd.questions(5, "s.json", read=served([item], [priced(item)]), now=NOW)
+    assert only.crowd == 0.31
+    prompt = binary_prompt(question=only.text, background="", criteria=only.criteria, sources=[], today=TODAY)
+    assert "0.31" not in prompt and "0.77" not in prompt and "31%" not in prompt
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"closed": True},
+        {"volumeNum": 9_999},
+        {"outcomes": '["Sinner", "Alcaraz"]'},
+        {"outcomePrices": None},
+        {"outcomePrices": '["7", "0"]'},
+    ],
+)
+def test_a_market_that_is_shut_thin_or_unclear_gives_no_price(changed):
+    item = listed("Will the Danube freeze in Vienna?")
+    assert crowd.questions(5, "s.json", read=served([item], [priced(item, **changed)]), now=NOW) == []
+
+
+def test_the_rule_for_choosing_questions():
+    items = [
+        listed("Will the Danube freeze in Vienna?"),
+        listed("Will the Danube freeze in Budapest or Vienna?"),
+        listed("Will copper close at a record?", days=13),
+        listed("Will tin close at a record?", days=400),
+        listed("Will Kenya elect a new speaker?", source="kalshi"),
+        listed("Will Kenya hold a referendum?"),
+    ]
+    found = crowd.questions(9, "s.json", read=served(items, [priced(i) for i in items]), now=NOW)
+    assert sorted("Danube" in q.text for q in found) == [False, True]
+    again = crowd.questions(9, "s.json", read=served(items, [priced(i) for i in items]), now=NOW)
+    assert found == again
+
+
+def test_the_real_question_set_is_understood():
+    kept = crowd.candidates(BENCH, NOW)
+    assert all(k["source"] == "polymarket" and k["question"] for k in kept)
+
+
+@pytest.mark.parametrize("url", ["https://example.com/x", crowd.SETS.replace("https", "http") + "s.json"])
+def test_the_crowds_hosts_are_the_only_ones_read(url):
+    with pytest.raises(ResearchError, match="refused"):
+        crowd.fetch(url)
+
+
+def test_the_crowd_is_not_a_research_source():
+    for host in (crowd.PRICES_HOST, crowd.SETS_HOST):
+        with pytest.raises(ResearchError):
+            assert_public(f"https://{host}/x")
+    with pytest.raises(ResearchError, match="not JSON"):
+        crowd.questions(5, "s.json", read=lambda url: b"<html>", now=NOW)

@@ -12,7 +12,7 @@ A forecast posted in public is permanent and carries Krish's name. So this runbo
 |---|---|---|
 | `Metaculus run` workflow | Reads a tournament's open questions, researches and forecasts the binary ones, writes the ledger | Only with both switches. Then it posts a prediction and a comment for each question |
 | `ForecastBench build` workflow | Downloads a question set, forecasts it, builds and checks the forecast set file | Never. It makes a file. Uploading is a person's step |
-| `Compare with the crowd` workflow | Forecasts questions Metaculus's crowd has already forecast, with plain and with planned research, and says how far apart they are | Never. It has no posting switch |
+| `Compare with the crowd` workflow | Forecasts questions a real-money market has already priced, with plain and with planned research, and says how far apart they are | Never. It has no posting switch |
 | `CI` workflow | Lint, tests, the ledger's chain, the ledger compared with the base branch's copy, quality manual, on pull requests | No |
 
 There is no schedule. See "What no schedule costs" below.

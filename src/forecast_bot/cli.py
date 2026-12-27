@@ -9,15 +9,15 @@ import os
 import re
 import sys
 from collections.abc import Mapping
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 
-from . import compare, config, forecastbench, pending, scorer
+from . import compare, config, crowd, forecastbench, pending, scorer
 from .guardrails import GuardrailError, RunBudget, require_coverage, submission_allowed
 from .ledger import Ledger, LedgerError, utc_now
 from .model_client import FixtureModelClient, FleetRouteModelClient, ModelClient, ModelError
 from .planning import PlannedResearch
-from .research import FixtureResearch, ResearchProvider, Source, WikipediaResearch
+from .research import FixtureResearch, ResearchError, ResearchProvider, Source, WikipediaResearch
 
 DEFAULT_LEDGER = "ledger/forecasts.jsonl"
 DRY_RUN_LEDGER = "out/dry-run/ledger.jsonl"
@@ -136,28 +136,21 @@ def cmd_metaculus(args: argparse.Namespace, env: Mapping[str, str]) -> int:
     return 1 if other_failures > 0 or (questions and forecast == 0) else 0
 
 
-def _crowd_questions(count: int, env: Mapping[str, str]) -> list:
-    from forecasting_tools import ApiFilter, MetaculusClient
+def _crowd_questions(count: int, question_set: str) -> list:
+    from forecasting_tools import BinaryQuestion
 
-    from .metaculus_bot import status_of
-
-    if not env.get(config.SECRET_METACULUS_TOKEN):
-        raise GuardrailError(f"{config.SECRET_METACULUS_TOKEN} is not set; Metaculus questions cannot be read")
-    wanted = ApiFilter(
-        allowed_types=["binary"],
-        allowed_statuses=["open"],
-        num_forecasters_gte=compare.MIN_FORECASTERS,
-        community_prediction_exists=True,
-        scheduled_resolve_time_lt=datetime.now(UTC) + timedelta(days=compare.RESOLVES_WITHIN_DAYS),
-    )
-    try:
-        return asyncio.run(
-            MetaculusClient().get_questions_matching_filter(
-                wanted, num_questions=count, error_if_question_target_missed=False
-            )
+    return [
+        BinaryQuestion(
+            question_text=item.text,
+            id_of_post=number,
+            id_of_question=number,
+            page_url=item.url,
+            resolution_criteria=item.criteria,
+            close_time=item.closes,
+            community_prediction_at_access_time=item.crowd,
         )
-    except Exception as error:  # noqa: BLE001 - its text may repeat Metaculus's answer, so it is not printed
-        raise GuardrailError(f"Metaculus could not be read ({status_of(error)}). Nothing was forecast.") from None
+        for number, item in enumerate(crowd.questions(count, question_set), start=1)
+    ]
 
 
 def cmd_compare(args: argparse.Namespace, env: Mapping[str, str]) -> int:
@@ -172,7 +165,7 @@ def cmd_compare(args: argparse.Namespace, env: Mapping[str, str]) -> int:
     if args.questions_file:
         questions = [BinaryQuestion(**item) for item in json.loads(Path(args.questions_file).read_text("utf-8"))]
     else:
-        questions = _crowd_questions(args.questions, env)
+        questions = _crowd_questions(args.questions, args.question_set)
     questions = [q for q in questions if q.community_prediction_at_access_time is not None][: args.questions]
     print(f"Mode: comparison with the crowd, nothing is posted. Model: {model.model_name}.")
     print(f"Questions with a crowd forecast: {len(questions)} of {args.questions} asked for.")
@@ -388,14 +381,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     metaculus.set_defaults(run=cmd_metaculus)
 
-    crowd = commands.add_parser("compare", help="forecast questions the crowd has forecast; never posts")
-    crowd.add_argument("--model-route", choices=["fixture", "fleet"], default="fixture")
-    crowd.add_argument("--research", choices=["wikipedia", "fixture"], default="wikipedia")
-    crowd.add_argument("--questions", type=int, default=25)
-    crowd.add_argument("--questions-file", help="read questions from a JSON file instead of Metaculus")
-    crowd.add_argument("--max-cost-usd", type=float, default=0.20)
-    crowd.add_argument("--out-dir", default="out/compare")
-    crowd.set_defaults(run=cmd_compare)
+    versus = commands.add_parser("compare", help="forecast questions the crowd has forecast; never posts")
+    versus.add_argument("--model-route", choices=["fixture", "fleet"], default="fixture")
+    versus.add_argument("--research", choices=["wikipedia", "fixture"], default="wikipedia")
+    versus.add_argument("--questions", type=int, default=25)
+    versus.add_argument("--questions-file", help="read questions from a JSON file instead")
+    versus.add_argument("--question-set", default=compare.DEFAULT_QUESTION_SET, help="a ForecastBench set's file name")
+    versus.add_argument("--max-cost-usd", type=float, default=0.20)
+    versus.add_argument("--out-dir", default="out/compare")
+    versus.set_defaults(run=cmd_compare)
 
     fb = commands.add_parser("forecastbench", help="ForecastBench question sets and forecast sets")
     fb_commands = fb.add_subparsers(dest="fb_command", required=True)
@@ -450,7 +444,7 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) ->
     args = build_parser().parse_args(argv)
     try:
         return args.run(args, os.environ if env is None else env)
-    except (GuardrailError, LedgerError, ModelError, forecastbench.FormatError) as error:
+    except (GuardrailError, LedgerError, ModelError, ResearchError, forecastbench.FormatError) as error:
         print(f"REFUSED: {error}", file=sys.stderr)
         return 2
 

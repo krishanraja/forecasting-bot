@@ -96,12 +96,12 @@
 
 ### The comparison with the crowd
 
-- **Bar.** The same questions, forecast with plain and with planned research, against a crowd of at least 30 people (`src/forecast_bot/compare.py`). To pass: 20 questions or more, an average gap of 8 points or less, no more than 10% of questions over 25 points away, and no worse than plain research. The bar was written before the first run. Do not move it after one.
+- **Bar.** The same questions, forecast with plain and with planned research, against today's Polymarket price on questions ForecastBench has vetted, chosen by a seeded rule in code (`src/forecast_bot/crowd.py`, `src/forecast_bot/compare.py`). To pass: 20 questions or more, an average gap of 8 points or less, no more than 10% of questions over 25 points away, and no worse than plain research. The bar was written before the first run. Do not move it after one.
 - **Good.** The report lists the worst answers first, so the bad ones are read.
 - **Bad.** Reading a pass as foresight. Near the crowd means not wildly wrong, and no more.
 - **Check.** Blocks the merge: `uv run pytest` runs `tests/test_better_research.py` (the bar, a missed question, and that the command cannot post) and `tests/test_repository_walls.py` (the workflow has no posting switch and cannot write).
 - **Judge.** A person reading the ten worst answers.
-- **Last result.** None. It has not been run on the model route.
+- **Last result.** 27 December: the first run (52113312313) found no questions and spent nothing, because Metaculus shows a bot account no crowd number outside its testing area. The questions now come from ForecastBench's set of 20 December with live Polymarket prices; a list from Manifold was read and rejected for poor questions. No answer of the bot's had been seen when the source changed, and the bar did not move.
 - **Raise it.** Run it after every change of method and keep each report.
 - **Stop when.** Real outcomes give the scorer 30 resolved questions; then the scorer is the judge.
 

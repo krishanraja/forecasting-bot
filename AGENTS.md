@@ -45,7 +45,7 @@ It is deliberately separate from the private AI observatory, whose calls are int
 | `src/forecast_bot/model_client.py` | The model door: fixture client and the fleet route client |
 | `src/forecast_bot/research.py` | Public research and the host allowlist |
 | `src/forecast_bot/planning.py`, `src/forecast_bot/news.py` | The model's own searches, and recent news |
-| `src/forecast_bot/compare.py` | The comparison with the crowd, and its bar |
+| `src/forecast_bot/compare.py`, `src/forecast_bot/crowd.py` | The comparison with the crowd and its bar, and the questions it uses (ForecastBench's questions at live Polymarket prices, never used as research) |
 | `src/forecast_bot/ledger.py`, `ledger/` | The ledger format, its checks, and the ledger itself once a real run exists |
 | `src/forecast_bot/pending.py` | The check that refuses a real run that could fork the ledger |
 | `src/forecast_bot/scorer.py` | Brier score, baselines, seeded paired bootstrap, and the count of forecasts with no outcome |
