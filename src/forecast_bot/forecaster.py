@@ -56,6 +56,10 @@ def day_of(moment: object) -> str | None:
     return None
 
 
+def days_left(today: date, until: str | None) -> int | None:
+    return None if until is None else max(0, (date.fromisoformat(until) - today).days)
+
+
 def binary_prompt(
     *,
     question: str,
@@ -74,6 +78,9 @@ def binary_prompt(
     """
     labelled = (("The question closes on", closes), ("It resolves by", resolves))
     dated = [f"{label}: {value}" for label, value in labelled if value]
+    left = days_left(today, resolves or closes)
+    if left is not None:
+        dated.append(f"Days left from today: {left}")
     when = "\n".join(dated) + "\n\n" if dated else ""
     if dates:
         answer = "Give one line for each of these dates and nothing after them, in this exact form:\n" + "\n".join(
@@ -88,22 +95,30 @@ def binary_prompt(
         f"How it resolves:\n{criteria or 'Not stated.'}\n\n"
         f"{when}"
         f"{research.render(sources)}\n\n"
-        f"Today is {today.isoformat()}.\n\n"
+        f"Today is {today.isoformat()}. Your own memory stops well before that, so where a source above and your "
+        "memory disagree, the source is right. Do not guess who holds an office now or what a figure is now: use "
+        "a source, or say you do not know. State a fact from history only if you are sure of it.\n\n"
         "Before answering, write briefly: the time left, what happens if nothing changes, one way it ends No, "
         "one way it ends Yes. The world changes slowly most of the time, so weight the status quo.\n\n"
         f"{answer}"
     )
 
 
+def call_model(model: ModelClient, budget: RunBudget, prompt: str) -> ModelReply:
+    """The only place a model is called. Over budget, no call. After a cap answer, no call."""
+    with budget.call_lock:
+        budget.reserve_call()
+        try:
+            reply = model.complete(prompt)
+        except ModelCapReachedError as error:
+            # The route is capped. Asking it again for every remaining question would only be refused again.
+            budget.close(str(error))
+            raise BudgetExceededError(str(error)) from error
+        budget.record_call(reply.cost_usd)
+        return reply
+
+
 def ask(model: ModelClient, budget: RunBudget, prompt: str, sources: list[Source], question_id: str) -> ModelReply:
-    """The only place a model is called. No sources, no call. Over budget, no call. After a cap answer, no call."""
+    """The forecast itself. No sources, no call."""
     require_sources(sources, question_id)
-    budget.reserve_call()
-    try:
-        reply = model.complete(prompt)
-    except ModelCapReachedError as error:
-        # The route is capped. Asking it again for every remaining question would only be refused again.
-        budget.close(str(error))
-        raise BudgetExceededError(str(error)) from error
-    budget.record_call(reply.cost_usd)
-    return reply
+    return call_model(model, budget, prompt)

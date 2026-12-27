@@ -12,6 +12,7 @@ A forecast posted in public is permanent and carries Krish's name. So this runbo
 |---|---|---|
 | `Metaculus run` workflow | Reads a tournament's open questions, researches and forecasts the binary ones, writes the ledger | Only with both switches. Then it posts a prediction and a comment for each question |
 | `ForecastBench build` workflow | Downloads a question set, forecasts it, builds and checks the forecast set file | Never. It makes a file. Uploading is a person's step |
+| `Compare with the crowd` workflow | Forecasts questions Metaculus's crowd has already forecast, with plain and with planned research, and says how far apart they are | Never. It has no posting switch |
 | `CI` workflow | Lint, tests, the ledger's chain, the ledger compared with the base branch's copy, quality manual, on pull requests | No |
 
 There is no schedule. See "What no schedule costs" below.
@@ -87,6 +88,12 @@ Run workflow: `dry_run` ticked, tournament `bot-testing-area`, model route `flee
 If the log says `the reply has no line of the form`, the model answered but its answer line could not be read. The whole reply is in the artifact under `out/dry-run/reports/unread/`.
 
 Read the three reports in the artifact as if they were about to be posted under your name. This is the step where you judge whether the reasoning is good enough to publish. The last log line shows the model calls made and the cost counted.
+
+### 6a. Compare with the crowd, before any real run
+
+Actions, Compare with the crowd, Run workflow: model route `fleet`, everything else as it is. It spends money, so it needs `ALLOW_PAID_MODEL_CALLS` (step 5.4): about 75 calls, 0.20 US dollars at most. The log and `report.md` in the artifact say `PASSED`, `NOT PASSED` or `TOO FEW`, and list the worst answers first. Do not go on to step 7 without a `PASSED` (`docs/QUALITY_MANUAL.md`, The comparison with the crowd).
+
+Planned research asks the model twice for each question, so a `fleet` run costs about twice what it did before 27 December.
 
 ### 7. The first real run, on the bot-testing tournament
 
@@ -169,7 +176,7 @@ How to read the lines. `always 0.5` is given for everything, and again for Forec
 | `the fleet route answered HTTP 401` or `HTTP 404` | The route did not accept `FLEET_MODEL_TOKEN`, or does not know the caller `forecasting-bot` | No reply was used. Check the registration in Control Center; the answer's body is never printed |
 | `the fleet route answered HTTP 502 ... on each of 2 tries` | The model provider failed twice | That question was not forecast. Run again later |
 | `Metaculus did not take the forecast (HTTP <code>)` or `Metaculus could not be read (HTTP <code>)` | Metaculus refused or failed. Only the status code is printed, never its answer | Nothing was posted for that question. Check the token and the tournament, then run again |
-| `NO SOURCE <url>` | Wikipedia had nothing for that question | Nothing was forecast for it, on purpose, and the run is not marked failed for it. A second public source is the fix |
+| `NO SOURCE <url>` | Wikipedia had nothing for that question | Nothing was forecast for it, on purpose, and the run is not marked failed for it |
 | `STOPPED EARLY: ... HTTP 429` | The model route said this caller's daily cap or the fleet's monthly ceiling is reached | No further model call was made. Run again the next UTC day, or ask for the allowance in step 5.5 |
 | `REFUSED: ... holds ledger lines that are not on main yet` | An earlier real run's ledger pull request is not merged | Nothing ran. Merge that pull request, then start the run again |
 | `REFUSED: a real run starts from main only` or `main has moved since this run was started` | The run was started from another branch, or something merged while it was queued | Nothing ran. Start it again from the default branch |

@@ -44,12 +44,14 @@ It is deliberately separate from the private AI observatory, whose calls are int
 | `src/forecast_bot/forecastbench.py` | Question set reader, forecast set builder and validator |
 | `src/forecast_bot/model_client.py` | The model door: fixture client and the fleet route client |
 | `src/forecast_bot/research.py` | Public research and the host allowlist |
+| `src/forecast_bot/planning.py`, `src/forecast_bot/news.py` | The model's own searches, and recent news |
+| `src/forecast_bot/compare.py` | The comparison with the crowd, and its bar |
 | `src/forecast_bot/ledger.py`, `ledger/` | The ledger format, its checks, and the ledger itself once a real run exists |
 | `src/forecast_bot/pending.py` | The check that refuses a real run that could fork the ledger |
 | `src/forecast_bot/scorer.py` | Brier score, baselines, seeded paired bootstrap, and the count of forecasts with no outcome |
 | `src/forecast_bot/guardrails.py` | The guardrails |
 | `tests/` | The tests and their recorded fixtures |
-| `.github/workflows/` | `ci.yml` (pull requests only) and the two hand-started workflows |
+| `.github/workflows/` | `ci.yml` (pull requests only), the two hand-started workflows that can post, and `compare.yml`, which cannot |
 
 ## Checks before pushing
 

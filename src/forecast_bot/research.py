@@ -4,8 +4,8 @@ A research provider returns a list of sources. A forecast with no source is refu
 Every request goes through `fetch_public`, which allows only the hosts in PUBLIC_HOSTS, so nothing here can read
 Control Center, the private observatory or any other private system, whatever a question's text says.
 
-One live provider exists: Wikipedia, through the MediaWiki Action API (read live on 2026-12-25, no key).
-It is thin for questions about this week's news. A news source is a next step, not a claim.
+Everything live comes from English Wikipedia, through the MediaWiki Action API (no key): its articles here, and
+its daily news pages in news.py. planning.py puts the two together after the model has named what to look up.
 """
 
 from __future__ import annotations
@@ -25,9 +25,9 @@ from typing import Protocol
 PUBLIC_HOSTS = frozenset({"en.wikipedia.org"})
 USER_AGENT = "forecasting-bot/0.1"
 MAX_QUERY_CHARS = 300  # MediaWiki refuses a search string longer than this.
-MAX_TRIES = 4
+MAX_TRIES = 5
 MAX_WAIT_SECONDS = 30.0
-SECONDS_BETWEEN_REQUESTS = 1.0  # Wikipedia answered 429 to back-to-back reads on 2026-12-25.
+SECONDS_BETWEEN_REQUESTS = 2.0  # Wikipedia answered 429 to back-to-back reads on 2026-12-25 and 27.
 
 
 class ResearchError(Exception):
@@ -143,7 +143,9 @@ class WikipediaResearch:
         limit: int = 3,
         clock: Callable[[], str] = now_iso,
         pause: Callable[[float], None] = time.sleep,
+        excerpt_chars: int = 600,
     ) -> None:
+        self._excerpt_chars = excerpt_chars  # MediaWiki allows up to 1200
         self._fetch = fetch
         self._limit = limit
         self._clock = clock
@@ -162,7 +164,7 @@ class WikipediaResearch:
             "prop": "extracts|info",
             "exintro": "1",
             "explaintext": "1",
-            "exchars": "600",
+            "exchars": str(self._excerpt_chars),
             "inprop": "url",
             "format": "json",
             "formatversion": "2",
@@ -171,13 +173,13 @@ class WikipediaResearch:
 
     def research(self, question_text: str) -> list[Source]:
         """The question's own words first. If that finds nothing, its key words, once."""
-        sources = self._search(question_text)
+        sources = self.search(question_text)
         words = key_words(question_text)
         if not sources and words and words != " ".join(question_text.split()):
-            sources = self._search(words)
+            sources = self.search(words)
         return sources
 
-    def _search(self, query: str) -> list[Source]:
+    def search(self, query: str) -> list[Source]:
         url = self.url_for(query)
         assert_public(url)
         with self._lock:
@@ -215,6 +217,12 @@ def key_words(question_text: str, limit: int = 6) -> str:
     words = re.findall(r"[A-Za-z][A-Za-z0-9'&-]*[A-Za-z0-9]", re.sub(r"\{[a-z_]+\}|\[.*?\]", " ", question_text))
     kept = [word for word in words if word.lower() not in _STOP_WORDS]
     return " ".join(kept[:limit])
+
+
+def meaning_words(text: str) -> set[str]:
+    """Every word that carries meaning, in lower case, for matching one text against another."""
+    words = re.findall(r"[a-z][a-z0-9&-]*[a-z0-9]", text.lower().replace("'s", "").replace("\u2019s", ""))
+    return {word for word in words if len(word) > 2 and word not in _STOP_WORDS}
 
 
 def render(sources: list[Source]) -> str:

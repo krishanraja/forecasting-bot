@@ -85,14 +85,25 @@
 
 ### Public research
 
-- **Bar.** Only the hosts in `PUBLIC_HOSTS`, over https, on every hop: a redirect to any other host is refused. A failed read is an error, never zero sources passed off as research (`src/forecast_bot/research.py`).
+- **Bar.** Only the hosts in `PUBLIC_HOSTS`, over https, on every hop: a redirect to any other host is refused. A failed read is an error, never zero sources passed off as research (`src/forecast_bot/research.py`). The model names the searches (`src/forecast_bot/planning.py`), and recent news is added when it shares two rare words with the question (`src/forecast_bot/news.py`).
 - **Good.** `tests/test_research.py` reads a recorded Wikipedia answer into three sources in rank order.
 - **Bad.** 25 December, while recording that fixture: Wikipedia answered 200 with an HTML error page for one user agent. The code now treats a body that is not JSON as a failed read.
-- **Check.** Blocks the merge: `uv run pytest` runs `tests/test_research.py` (private and look-alike hosts are refused, as a first address and as the target of a redirect). It does not judge whether a source helps the forecast.
+- **Check.** Blocks the merge: `uv run pytest` runs `tests/test_better_research.py` and `tests/test_research.py` (private and look-alike hosts are refused, as a first address and as the target of a redirect). It does not judge whether a source helps the forecast.
 - **Judge.** A person reading the reports of a dry run.
-- **Last result.** 25 December, live, 20 real ForecastBench questions: a source for 17 (85%), none for 2 (both share-price questions), and 1 lost to HTTP 429 after four tries. The 20 took about 8 minutes because Wikipedia throttled the reads. Under the 95% a round needs.
-- **Raise it.** Add one more public source, read live first, with a recorded fixture and its host in `PUBLIC_HOSTS`. Then run a full ForecastBench dry run with live research on GitHub and read the two coverage lines.
+- **Last result.** 25 December, live, 20 real ForecastBench questions: a source for 17 (85%), none for 2 (both share-price questions), and 1 lost to HTTP 429 after four tries. The 20 took about 8 minutes because Wikipedia throttled the reads. Under the 95% a round needs. 27 December, live, with searches typed by hand: a question on the president's wealth found "Wealth of Donald Trump", where plain research had found the New York Mets. Not yet measured with the model's own searches.
+- **Raise it.** Run `compare.yml` on the fleet route and read the verdict. Then run a full ForecastBench dry run with live research on GitHub and read the two coverage lines.
 - **Stop when.** Fewer than 5% of questions in a round end with no source.
+
+### The comparison with the crowd
+
+- **Bar.** The same questions, forecast with plain and with planned research, against a crowd of at least 30 people (`src/forecast_bot/compare.py`). To pass: 20 questions or more, an average gap of 8 points or less, no more than 10% of questions over 25 points away, and no worse than plain research. The bar was written before the first run. Do not move it after one.
+- **Good.** The report lists the worst answers first, so the bad ones are read.
+- **Bad.** Reading a pass as foresight. Near the crowd means not wildly wrong, and no more.
+- **Check.** Blocks the merge: `uv run pytest` runs `tests/test_better_research.py` (the bar, a missed question, and that the command cannot post) and `tests/test_repository_walls.py` (the workflow has no posting switch and cannot write).
+- **Judge.** A person reading the ten worst answers.
+- **Last result.** None. It has not been run on the model route.
+- **Raise it.** Run it after every change of method and keep each report.
+- **Stop when.** Real outcomes give the scorer 30 resolved questions; then the scorer is the judge.
 
 ### The scorer
 

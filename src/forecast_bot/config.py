@@ -6,7 +6,7 @@ forecast keeps the version it was made under.
 
 from __future__ import annotations
 
-METHOD_VERSION = "method-v2"
+METHOD_VERSION = "method-v3"  # v3: the model plans its searches, recent news is read, days left are counted
 LEDGER_SCHEMA = "forecast-ledger/1"
 
 # Probabilities are clipped to this band before they are written or posted. A forecast of 0 or 1 that

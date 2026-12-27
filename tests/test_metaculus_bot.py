@@ -286,7 +286,7 @@ def test_a_question_that_carries_no_date_is_given_none_in_the_prompt(tmp_path):
 
 
 def test_the_prompt_is_pinned_so_a_change_of_wording_is_a_change_of_method():
-    """These hashes are of the whole prompt under method-v2. If one moves, the prompt changed: bump
+    """These hashes are of the whole prompt under method-v3. If one moves, the prompt changed: bump
     METHOD_VERSION (AGENTS.md rule 7) and only then write the new hash here."""
     import hashlib
     from datetime import date
@@ -304,16 +304,16 @@ def test_the_prompt_is_pinned_so_a_change_of_wording_is_a_change_of_method():
         )
         return hashlib.sha256(prompt.encode("utf-8")).hexdigest()
 
-    assert config.METHOD_VERSION == "method-v2"
+    assert config.METHOD_VERSION == "method-v3"
     assert pinned() == PROMPT_HASHES["no dates"]
     assert pinned(closes="2026-12-30", resolves="2027-01-02") == PROMPT_HASHES["close and resolution dates"]
     assert pinned(dates=["2027-01-19", "2027-03-20"], closes="2026-12-31") == PROMPT_HASHES["dated answers"]
 
 
 PROMPT_HASHES = {
-    "no dates": "5bb18b634bc4fa11a7fe42ce8185e6d9b029a1fad1964435dce043775dd60b5d",
-    "close and resolution dates": "76fbb9554e49ca203b1370c87797575cd6c3d6ecccac33ce3b1b6bd577137f19",
-    "dated answers": "0ea1c23c90ea16e5fa87201573efe7d5e4435ca8e4414121b5a09820a1b90d12",
+    "no dates": "de1f0115249cc470569eb975d6ba0ea7b5c30b3c0eda9b1b06dfa115412218b3",
+    "close and resolution dates": "5fde0aa878bc1e5fdb082f7cc6209bf151dd51151a4d6b92121c84433e234c91",
+    "dated answers": "300194ba0d4708d037e2fc18ec7cee19446787425c1bde373036cb5c7dc1fff9",
 }
 
 LEAK = "csrf-and-token-looking-text-that-must-not-reach-a-public-log"
