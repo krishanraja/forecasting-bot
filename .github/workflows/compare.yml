@@ -1,7 +1,7 @@
 name: Compare with the crowd
 
 # Started by hand only, and it can never post: the command has no posting switch at all.
-# It forecasts questions Metaculus's crowd has already forecast, two ways, and says how far apart they are.
+# It forecasts questions a real-money market has already priced, two ways, and says how far apart they are.
 # The model route "fleet" spends money. It is refused, before any model call, unless the repository variable
 # ALLOW_PAID_MODEL_CALLS is exactly "true".
 
@@ -50,7 +50,6 @@ jobs:
           QUESTIONS: ${{ inputs.questions }}
           MAX_COST_USD: ${{ inputs.max_cost_usd }}
           ALLOW_PAID_MODEL_CALLS: ${{ vars.ALLOW_PAID_MODEL_CALLS }}
-          METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
           CONTROL_CENTER_URL: ${{ vars.CONTROL_CENTER_URL }}
           FORECAST_BOT_FLEET_MODEL: ${{ vars.FORECAST_BOT_FLEET_MODEL }}
           FLEET_ROUTE_SHAPE_CONFIRMED: ${{ vars.FLEET_ROUTE_SHAPE_CONFIRMED }}
