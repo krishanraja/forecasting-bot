@@ -15,8 +15,13 @@ class ParseError(Exception):
     pass
 
 
-_PROBABILITY = re.compile(r"Probability:\s*([0-9]{1,3}(?:\.[0-9]+)?)\s*%")
-_DATED = re.compile(r"^\s*(\d{4}-\d{2}-\d{2})\s*:\s*([0-9]{1,3}(?:\.[0-9]+)?)\s*%\s*$", re.MULTILINE)
+# Models often set the answer in bold ("**Probability:** 12%"). The marks are layout, not meaning, so they may sit
+# around the words and the number. Nothing else is let through: a range or a "less than" is still no forecast.
+_M = r"[\s*_`]*"
+_PROBABILITY = re.compile(rf"Probability{_M}:{_M}([0-9]{{1,3}}(?:\.[0-9]+)?){_M}%")
+_DATED = re.compile(
+    rf"^{_M}(\d{{4}}-\d{{2}}-\d{{2}}){_M}:{_M}([0-9]{{1,3}}(?:\.[0-9]+)?){_M}%{_M}$", re.MULTILINE
+)
 
 
 def parse_probability(text: str) -> float:

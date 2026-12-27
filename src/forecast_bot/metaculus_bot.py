@@ -26,7 +26,7 @@ from forecasting_tools.ai_models.resource_managers.monetary_cost_manager import 
 from forecasting_tools.data_models.forecast_report import ForecastReport
 
 from . import config
-from .forecaster import ask, binary_prompt, day_of, parse_probability
+from .forecaster import ParseError, ask, binary_prompt, day_of, parse_probability
 from .guardrails import GuardrailError, NoSourcesError, RunBudget, clip_probability, require_sources
 from .ledger import ForecastEntry, Ledger, question_text_hash, utc_now
 from .model_client import ModelClient
@@ -171,7 +171,19 @@ class LedgerFirstBot(ForecastBot):
             config.ASSUMED_COST_PER_CALL_USD if reply.cost_usd is None else reply.cost_usd
         )
         self._answered_by.setdefault(question_key(question), []).append(reply.model)
-        return ReasonedPrediction(prediction_value=parse_probability(reply.text), reasoning=reply.text)
+        try:
+            probability = parse_probability(reply.text)
+        except ParseError:
+            self._keep_unread(question_key(question), reply.text)
+            raise
+        return ReasonedPrediction(prediction_value=probability, reasoning=reply.text)
+
+    def _keep_unread(self, key: str, text: str) -> None:
+        """A reply with no readable answer goes in the run's artifact, never the log, so a person can see why."""
+        if self._reports_dir:
+            folder = self._reports_dir / "unread"
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / f"{key}.md").write_text(text, encoding="utf-8")
 
     async def _run_forecast_on_multiple_choice(self, question: Any, research: str) -> Any:
         raise NotImplementedError("this method forecasts binary questions only")

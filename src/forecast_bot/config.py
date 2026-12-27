@@ -40,7 +40,9 @@ MAX_DUE_WITHOUT_OUTCOME = 0.10
 FLEET_CALLER = "forecasting-bot"
 FLEET_JOB = "draft"
 FLEET_LABEL = "forecast"
-FLEET_MAX_TOKENS = 1500
+# The model's private thinking counts towards this. On the first live run (2026-12-27) one reply used 1,444 of
+# the 1,500 then allowed, so there was almost no room left for the answer line.
+FLEET_MAX_TOKENS = 3000
 
 # Names only. Values live in GitHub and are never printed, logged or written.
 SECRET_METACULUS_TOKEN = "METACULUS_TOKEN"

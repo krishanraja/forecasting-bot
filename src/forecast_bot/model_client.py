@@ -140,7 +140,7 @@ def _error_code(body: bytes) -> str:
 
 
 class FleetRouteModelClient:
-    """Control Center's fleet model route. Shape confirmed against its document; never yet called for real."""
+    """Control Center's fleet model route. Shape confirmed against its document; first called live 2026-12-27."""
 
     is_fixture = False
 
