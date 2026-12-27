@@ -3,7 +3,15 @@ import urllib.error
 import pytest
 
 from conftest import FIXTURES
-from forecast_bot.research import ResearchError, WikipediaResearch, assert_public, fetch_public, key_words, render
+from forecast_bot.research import (
+    SECONDS_BETWEEN_REQUESTS,
+    ResearchError,
+    WikipediaResearch,
+    assert_public,
+    fetch_public,
+    key_words,
+    render,
+)
 
 
 def recorded(url: str) -> bytes:
@@ -108,7 +116,7 @@ def test_a_host_that_stays_busy_is_a_failed_read_not_an_endless_wait():
 
     with pytest.raises(ResearchError, match="HTTP 429"):
         fetch_public("https://en.wikipedia.org/w/api.php?x=1", opener=opener, sleep=waits.append)
-    assert len(waits) == 3 and sum(waits) <= 90
+    assert len(waits) == 4 and sum(waits) <= 120
 
 
 def test_any_other_http_error_is_a_failed_read_at_once():
@@ -124,7 +132,7 @@ def test_requests_to_wikipedia_are_spaced_out():
     research = WikipediaResearch(fetch=lambda url: b"{}", pause=pauses.append)
     research.research("one")
     research.research("two")
-    assert pauses and all(p == 1.0 for p in pauses)
+    assert pauses and all(p == SECONDS_BETWEEN_REQUESTS >= 1.0 for p in pauses)
 
 
 def test_requests_from_many_threads_go_one_at_a_time_with_the_pause_between_them():

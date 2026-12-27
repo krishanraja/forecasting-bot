@@ -52,6 +52,8 @@ class RunBudget:
     cost_usd: float = 0.0
     model_calls: int = 0
     closed_reason: str | None = None  # set when the model route says its own cap is reached
+    # One model call at a time. Research runs on threads, and the route refuses more than 60 requests a minute.
+    call_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def __post_init__(self) -> None:

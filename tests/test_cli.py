@@ -164,7 +164,7 @@ def test_a_question_refused_for_no_source_is_said_plainly_and_does_not_fail_the_
                 return []
             return [Source("https://en.wikipedia.org/wiki/Example", "Example", "2026-12-25T00:00:00Z")]
 
-    monkeypatch.setattr(cli, "make_research", lambda name: Patchy())
+    monkeypatch.setattr(cli, "make_research", lambda *_: Patchy())
     assert metaculus() == 0
     out = capsys.readouterr().out
     assert out.count("NO SOURCE https://www.metaculus.com/") == 1
@@ -181,7 +181,7 @@ def test_a_run_where_every_question_lacks_a_source_fails(in_tmp, capsys, monkeyp
         def research(self, question_text):
             return []
 
-    monkeypatch.setattr(cli, "make_research", lambda name: Empty())
+    monkeypatch.setattr(cli, "make_research", lambda *_: Empty())
     assert metaculus() == 1
     assert "forecast 0, refused for no source 3" in capsys.readouterr().out
 
@@ -198,7 +198,7 @@ def test_a_fault_that_is_not_a_missing_source_still_fails_the_run(in_tmp, capsys
                 raise ResearchError("en.wikipedia.org answered HTTP 429")
             return [Source("https://en.wikipedia.org/wiki/Example", "Example", "2026-12-25T00:00:00Z")]
 
-    monkeypatch.setattr(cli, "make_research", lambda name: Flaky())
+    monkeypatch.setattr(cli, "make_research", lambda *_: Flaky())
     assert metaculus() == 1
     assert "refused for no source 0, failed for another reason 1" in capsys.readouterr().out
 
@@ -338,7 +338,7 @@ def as_a_real_run(monkeypatch):
 
     model = RealishModel(cli._fixture_reply, model_name="realish")
     monkeypatch.setattr(cli, "make_model", lambda route, env: model)
-    monkeypatch.setattr(cli, "make_research", lambda name: Found())
+    monkeypatch.setattr(cli, "make_research", lambda *_: Found())
     monkeypatch.setattr(cli.pending, "refuse_if_pending", lambda *a, **k: 0)
     return model
 

@@ -29,8 +29,8 @@ def tracked_text():
         yield name, path.read_text("utf-8")
 
 
-def test_there_are_exactly_the_three_workflows():
-    assert [w.name for w in WORKFLOWS] == ["ci.yml", "forecastbench-build.yml", "metaculus-run.yml"]
+def test_there_are_exactly_the_four_workflows():
+    assert [w.name for w in WORKFLOWS] == ["ci.yml", "compare.yml", "forecastbench-build.yml", "metaculus-run.yml"]
 
 
 @pytest.mark.parametrize("name", DISPATCH_ONLY)
@@ -247,6 +247,20 @@ def test_paid_model_calls_need_their_own_variable_which_no_workflow_sets_for_its
     inputs = triggers["workflow_dispatch"]["inputs"]
     assert not [key for key in inputs if "paid" in key.lower()], "not an input someone can tick on a run"
     assert triggers["workflow_dispatch"]["inputs"]["model_route"]["default"] == "fixture"
+
+
+def test_the_comparison_starts_by_hand_cannot_post_or_write_and_needs_the_spending_switch():
+    document, triggers = load("compare.yml")
+    text = (REPO / ".github" / "workflows" / "compare.yml").read_text("utf-8")
+    assert list(triggers) == ["workflow_dispatch"] and list(document["jobs"]) == ["compare"]
+    assert document["permissions"] == {"contents": "read"} and "permissions" not in document["jobs"]["compare"]
+    assert "ALLOW_REAL_SUBMISSION" not in text and "dry-run" not in text, "it has no posting switch to get wrong"
+    step = next(s for s in document["jobs"]["compare"]["steps"] if s.get("name") == "Compare")
+    assert step["env"]["ALLOW_PAID_MODEL_CALLS"] == "${{ vars.ALLOW_PAID_MODEL_CALLS }}"
+    inputs = triggers["workflow_dispatch"]["inputs"]
+    assert inputs["model_route"]["default"] == "fixture" and float(inputs["max_cost_usd"]["default"]) <= 0.25
+    assert document["concurrency"]["group"] == load("metaculus-run.yml")[0]["concurrency"]["group"]
+    assert "${{ inputs." not in step["run"]
 
 
 def test_every_action_is_pinned_to_a_full_commit_sha_with_its_tag_in_a_comment():

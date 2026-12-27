@@ -9,13 +9,14 @@ import os
 import re
 import sys
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from . import config, forecastbench, pending, scorer
+from . import compare, config, forecastbench, pending, scorer
 from .guardrails import GuardrailError, RunBudget, require_coverage, submission_allowed
 from .ledger import Ledger, LedgerError, utc_now
 from .model_client import FixtureModelClient, FleetRouteModelClient, ModelClient, ModelError
+from .planning import PlannedResearch
 from .research import FixtureResearch, ResearchProvider, Source, WikipediaResearch
 
 DEFAULT_LEDGER = "ledger/forecasts.jsonl"
@@ -45,10 +46,11 @@ def make_model(route: str, env: Mapping[str, str]) -> ModelClient:
     return FleetRouteModelClient.from_env(env)
 
 
-def make_research(name: str) -> ResearchProvider:
+def make_research(name: str, model: ModelClient, budget: RunBudget) -> ResearchProvider:
+    """"wikipedia" is planned research: one model call names the searches, so a question costs two calls."""
     if name == "fixture":
         return FixtureResearch([Source("https://example.invalid/fixture", "Fixture source", utc_now())])
-    return WikipediaResearch()
+    return PlannedResearch(model, budget)
 
 
 def run_id(env: Mapping[str, str]) -> str:
@@ -86,7 +88,7 @@ def cmd_metaculus(args: argparse.Namespace, env: Mapping[str, str]) -> int:
     budget = RunBudget(max_questions=args.max_questions, max_cost_usd=args.max_cost_usd)
     bot = LedgerFirstBot(
         model=model,
-        researcher=make_research(args.research),
+        researcher=make_research(args.research, model, budget),
         ledger=ledger_for(args, submit),
         budget=budget,
         submit=submit,
@@ -134,6 +136,88 @@ def cmd_metaculus(args: argparse.Namespace, env: Mapping[str, str]) -> int:
     return 1 if other_failures > 0 or (questions and forecast == 0) else 0
 
 
+def _crowd_questions(count: int, env: Mapping[str, str]) -> list:
+    from forecasting_tools import ApiFilter, MetaculusClient
+
+    from .metaculus_bot import status_of
+
+    if not env.get(config.SECRET_METACULUS_TOKEN):
+        raise GuardrailError(f"{config.SECRET_METACULUS_TOKEN} is not set; Metaculus questions cannot be read")
+    wanted = ApiFilter(
+        allowed_types=["binary"],
+        allowed_statuses=["open"],
+        num_forecasters_gte=compare.MIN_FORECASTERS,
+        community_prediction_exists=True,
+        scheduled_resolve_time_lt=datetime.now(UTC) + timedelta(days=compare.RESOLVES_WITHIN_DAYS),
+    )
+    try:
+        return asyncio.run(
+            MetaculusClient().get_questions_matching_filter(
+                wanted, num_questions=count, error_if_question_target_missed=False
+            )
+        )
+    except Exception as error:  # noqa: BLE001 - its text may repeat Metaculus's answer, so it is not printed
+        raise GuardrailError(f"Metaculus could not be read ({status_of(error)}). Nothing was forecast.") from None
+
+
+def cmd_compare(args: argparse.Namespace, env: Mapping[str, str]) -> int:
+    """Rehearsal only: `submit` is False in the code, not an option, so no switch can make this post."""
+    from forecasting_tools import BinaryQuestion
+    from forecasting_tools.ai_models.resource_managers.monetary_cost_manager import MonetaryCostManager
+
+    from .metaculus_bot import LedgerFirstBot, question_key
+
+    model = make_model(args.model_route, env)
+    budget = RunBudget(max_questions=2 * args.questions, max_cost_usd=args.max_cost_usd)
+    if args.questions_file:
+        questions = [BinaryQuestion(**item) for item in json.loads(Path(args.questions_file).read_text("utf-8"))]
+    else:
+        questions = _crowd_questions(args.questions, env)
+    questions = [q for q in questions if q.community_prediction_at_access_time is not None][: args.questions]
+    print(f"Mode: comparison with the crowd, nothing is posted. Model: {model.model_name}.")
+    print(f"Questions with a crowd forecast: {len(questions)} of {args.questions} asked for.")
+    out = Path(args.out_dir)
+    stamp = run_id(env)
+    answers: dict[str, dict[str, float]] = {}
+    with MonetaryCostManager(args.max_cost_usd):
+        for way in ("plain", "planned"):
+            plain = WikipediaResearch() if args.research == "wikipedia" else make_research("fixture", model, budget)
+            bot = LedgerFirstBot(
+                model=model,
+                researcher=plain if way == "plain" else make_research(args.research, model, budget),
+                ledger=Ledger(out / f"{way}-{stamp}.jsonl"),
+                budget=budget,
+                submit=False,
+                run_id=stamp,
+                reports_dir=out / way,
+            )
+            results = asyncio.run(bot.forecast_questions(questions, return_exceptions=True))
+            done = [r for r in results if not isinstance(r, BaseException)]
+            answers[way] = {question_key(r.question): r.prediction for r in done}
+            print(f"{way}: forecast {len(done)}, not forecast {len(results) - len(done)}.")
+    rows = [
+        compare.Row(
+            question_id=question_key(q),
+            url=q.page_url,
+            text=q.question_text,
+            crowd=q.community_prediction_at_access_time,
+            plain=answers["plain"].get(question_key(q)),
+            planned=answers["planned"].get(question_key(q)),
+        )
+        for q in questions
+    ]
+    word, lines = compare.verdict(rows)
+    why = "\n".join(f"- {line}" for line in lines)
+    report = f"# Compared with the crowd: {word}\n\n{why}\n\n{compare.table(rows)}"
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "report.md").write_text(report + "\n", encoding="utf-8")
+    print(report)
+    print(f"Model calls {budget.model_calls}, counted cost {budget.cost_usd:.4f} USD of {budget.max_cost_usd:.2f}.")
+    if budget.closed_reason:
+        print(f"STOPPED EARLY: {budget.closed_reason}.")
+    return 0 if any(answers.values()) else 1
+
+
 def cmd_fb_build(args: argparse.Namespace, env: Mapping[str, str]) -> int:
     model = make_model(args.model_route, env)
     submit = _decide(args, env, model)
@@ -150,7 +234,7 @@ def cmd_fb_build(args: argparse.Namespace, env: Mapping[str, str]) -> int:
     forecasts, problems = forecastbench.forecast_question_set(
         question_set,
         model=model,
-        researcher=make_research(args.research),
+        researcher=make_research(args.research, model, budget),
         ledger=ledger_for(args, submit),
         budget=budget,
         dry_run=not submit,
@@ -303,6 +387,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--questions-file", help="read questions from a JSON file instead of Metaculus (never posted)"
     )
     metaculus.set_defaults(run=cmd_metaculus)
+
+    crowd = commands.add_parser("compare", help="forecast questions the crowd has forecast; never posts")
+    crowd.add_argument("--model-route", choices=["fixture", "fleet"], default="fixture")
+    crowd.add_argument("--research", choices=["wikipedia", "fixture"], default="wikipedia")
+    crowd.add_argument("--questions", type=int, default=25)
+    crowd.add_argument("--questions-file", help="read questions from a JSON file instead of Metaculus")
+    crowd.add_argument("--max-cost-usd", type=float, default=0.20)
+    crowd.add_argument("--out-dir", default="out/compare")
+    crowd.set_defaults(run=cmd_compare)
 
     fb = commands.add_parser("forecastbench", help="ForecastBench question sets and forecast sets")
     fb_commands = fb.add_subparsers(dest="fb_command", required=True)
