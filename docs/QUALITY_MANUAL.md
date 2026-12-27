@@ -79,7 +79,7 @@
 - **Bad.** 25 December, found in review: the first guess sent the prompt as `prompt`; the route's document says `user`. Corrected from the document. A second pass the same day confirmed the whole contract against the document: the address, the header, the request, the answer and each error. The secret and the caller went by names of this repository's own invention and now go by the registered ones. Never called, so the first live call is still unproven.
 - **Check.** Blocks the merge: `uv run pytest` runs `tests/test_model_client.py` and `tests/test_repository_walls.py` (no provider key named in code or workflows; the old names appear nowhere). They test the client against this repository's reading of the route's document, not against Control Center, and an error's body is never printed: only a code from the document's own list.
 - **Judge.** Control Center's fleet model document, then a real call.
-- **Last result.** 25 December: shape confirmed against the document. Never called.
+- **Last result.** 27 December: first live run (52108689682, dry run). The route answered both calls, for 0.0032 US dollars. One reply had no answer line the bot could read; the reader now accepts bold marks and keeps an unread reply (`tests/test_forecaster.py`).
 - **Raise it.** Runbook step 5: read the document again on the day, make one dry-run call, and record its real answer as a fixture in place of the hand-written one.
 - **Stop when.** A recorded real response is in the tests.
 

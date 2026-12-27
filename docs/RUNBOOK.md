@@ -75,7 +75,7 @@ Nothing is on Metaculus after this step. Check the bot account to be sure.
 ### 5. Connect the model route (a session does this, with Krish's yes for the caller)
 
 1. Control Center registers the fleet caller for this repository. The caller name is exactly `forecasting-bot`: it is fixed in the code and is part of the address, `POST {CONTROL_CENTER_URL}/api/models/forecasting-bot`. That registration is Krish's yes.
-2. The request and the answer in `_build_request` and `_parse_response` (`src/forecast_bot/model_client.py`) were confirmed against Control Center's `docs/app/everywhere/fleet-models.md` on 2026-12-25: the request is `{job, system, user, max_tokens, json, label, model}` with job `draft`, and the answer is `{ok, model, text, usage, cost_usd}`. The first live call is still unproven, because no call has been made. A session reads that document again on the day, since it may have moved, and fixes any difference in a pull request.
+2. The request and the answer in `_build_request` and `_parse_response` (`src/forecast_bot/model_client.py`) were confirmed against Control Center's `docs/app/everywhere/fleet-models.md` on 2026-12-25: the request is `{job, system, user, max_tokens, json, label, model}` with job `draft`, and the answer is `{ok, model, text, usage, cost_usd}`. The first live calls were made on 2026-12-27 and the route answered both. A session reads that document again on the day, since it may have moved, and fixes any difference in a pull request.
 3. Only then set the variables and the secret `FLEET_MODEL_TOKEN` from the table above. `FLEET_ROUTE_SHAPE_CONFIRMED` holds the date of that check. Until it is set the client refuses to make any call.
 4. Krish sets `ALLOW_PAID_MODEL_CALLS` to `true` for as long as he wants runs on the fleet route to spend, and deletes it afterwards. Without it every `fleet` run is refused before any model call, the dry run of step 6 included.
 5. Know the caps before the first call. The route has its own daily cap for each caller and a monthly ceiling for the whole fleet, both in that document, and they hold whatever `max_cost_usd` says here. The workflow defaults (0.25 US dollars a run) are small on purpose. The run's own cost cap counts the `cost_usd` the route reports for each call. When the route answers that a cap is reached (HTTP 429), the run prints `STOPPED EARLY` and makes no further model call. A provider failure (HTTP 502) is tried once more, then that question fails; nothing else is tried again. A full ForecastBench round is about 485 calls and will not fit a default daily cap: it needs a bounded daily-cap allowance for this caller, until a date, which the same document describes and which is Krish's yes.
@@ -83,6 +83,8 @@ Nothing is on Metaculus after this step. Check the bot account to be sure.
 ### 6. Smoke test with the real model, still a dry run
 
 Run workflow: `dry_run` ticked, tournament `bot-testing-area`, model route `fleet`, max questions `3`, max cost `0.10`. This is the first live call, and it spends money, so it needs `ALLOW_PAID_MODEL_CALLS` (step 5.4).
+
+If the log says `the reply has no line of the form`, the model answered but its answer line could not be read. The whole reply is in the artifact under `out/dry-run/reports/unread/`.
 
 Read the three reports in the artifact as if they were about to be posted under your name. This is the step where you judge whether the reasoning is good enough to publish. The last log line shows the model calls made and the cost counted.
 
