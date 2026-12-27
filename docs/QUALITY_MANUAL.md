@@ -101,8 +101,8 @@
 - **Bad.** Reading a pass as foresight. Near the crowd means not wildly wrong, and no more.
 - **Check.** Blocks the merge: `uv run pytest` runs `tests/test_better_research.py` (the bar, a missed question, and that the command cannot post) and `tests/test_repository_walls.py` (the workflow has no posting switch and cannot write).
 - **Judge.** A person reading the ten worst answers.
-- **Last result.** 27 December: the first run (52113312313) found no questions and spent nothing, because Metaculus shows a bot account no crowd number outside its testing area. The questions now come from ForecastBench's set of 20 December with live Polymarket prices; a list from Manifold was read and rejected for poor questions. No answer of the bot's had been seen when the source changed, and the bar did not move.
-- **Raise it.** Run it after every change of method and keep each report.
+- **Last result.** 27 December: the first run (52113312313) found no questions and spent nothing, because Metaculus shows a bot account no crowd number outside its testing area. The questions now come from ForecastBench's set of 20 December with live Polymarket prices; a list from Manifold was read and rejected for poor questions. No answer of the bot's had been seen when the source changed, and the bar did not move. The second run (52113864410, 0.0639 US dollars) was NOT PASSED: over 22 questions the average gap was 29.9% with planned research and 29.7% with plain, against 19.4% for always saying 50%, and 14 of the 22 were more than 25% away.
+- **Raise it.** A stronger model with live web search, at a price Krish agrees first. Better Wikipedia searches did not help. Run this again after any change of method and keep each report.
 - **Stop when.** Real outcomes give the scorer 30 resolved questions; then the scorer is the judge.
 
 ### The scorer

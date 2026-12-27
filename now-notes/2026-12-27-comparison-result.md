@@ -1,0 +1,3 @@
+Status: The bot did not pass the comparison with the crowd (run 52113864410, 25 questions, 22 forecast both ways, 0.0639 US dollars, nothing posted). It was 29.9 points from the market on average, where always saying 50% was 19.4 points away. Planned research did no better than plain (29.7), so the new searches and news did not improve the answers. It should not post anything under Krish's name. The market is not the truth, and most of these questions sit near the middle, which flatters 50%, but a gap this wide on 14 of 22 questions is not explained by either.
+Next: Krish decides whether to leave the bot parked, which is the advice, or to ask for a priced test of a stronger model with live web search.
+North Star check (2026-12-27): holds. None is set yet.
