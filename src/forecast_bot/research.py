@@ -43,6 +43,10 @@ class EmptyAnswerError(ResearchError):
     """The host answered properly and had nothing to give. Kept apart from an answer that could not be read."""
 
 
+class NoAnswerError(ResearchError):
+    """The host gave no answer at all: it timed out or the line broke. It refused nothing, so a smaller ask may work."""
+
+
 @dataclass(frozen=True)
 class Source:
     url: str
@@ -128,7 +132,7 @@ def read_with_retry(
                 raise ResearchError(f"{host} answered HTTP {error.code}") from error
             sleep(wait)
         except (OSError, http.client.HTTPException) as error:  # refused, timed out, or cut off part way
-            raise ResearchError(f"{host} could not be read") from error
+            raise NoAnswerError(f"{host} could not be read") from error
     raise ResearchError("no attempt was made")
 
 

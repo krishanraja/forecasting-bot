@@ -197,7 +197,7 @@ It counts each read once, as one of four things: **read** (something usable came
 | What you see | What it means | What to do |
 |---|---|---|
 | `Wikipedia articles ... refused`, with `HTTP 429` or `too-busy` | Wikipedia is refusing the shared address the run came from | Nothing, if it is one day. If it lasts a week, a named contact in the reader's introduction is what Wikipedia asks for (decision 12) |
-| `nothing was read from: European Central Bank`, `could not be read` | The bank's service did not answer within two minutes | Nothing, if it is one day. The service was slow when it was measured on 28 December 2026 |
+| `nothing was read from: European Central Bank`, `could not be read` | The bank's service did not answer within two minutes, nor again when the list was asked for in two halves | Nothing, if it is one day. The service was slow when it was measured on 28 December 2026 |
 | `the question set was not read`, or a stale set | ForecastBench has moved its files or is late with a round | Look at its datasets repository, then have a session change `src/forecast_bot/crowd.py` |
 | `a shape this code does not know` | A source changed its answers | A session reads the source by hand and records a new fixture |
 | No run at all for some days | GitHub stops schedules in a public repository after 60 days with no commits | Press Enable on the workflow's page |

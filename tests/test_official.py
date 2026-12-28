@@ -14,7 +14,7 @@ from forecast_bot.guardrails import RunBudget
 from forecast_bot.ledger import Ledger
 from forecast_bot.model_client import FixtureModelClient
 from forecast_bot.official import OfficialSeries, series_for
-from forecast_bot.research import EmptyAnswerError, ResearchError, Source, assert_public
+from forecast_bot.research import EmptyAnswerError, NoAnswerError, ResearchError, Source, assert_public
 
 CURVE = (FIXTURES / "ecb" / "yield-curve.csv").read_bytes()
 EFFR = (FIXTURES / "nyfed" / "effr.json").read_bytes()
@@ -138,6 +138,37 @@ def test_a_host_that_failed_is_not_asked_again_for_the_next_question():
         with pytest.raises(ResearchError, match="HTTP 503"):
             reader.about("dbnomics", question)
     assert len(asked) == 1
+
+
+def test_a_shared_request_the_bank_never_answered_is_asked_once_more_in_halves():
+    asked = []
+
+    def slow(url):
+        asked.append(url)
+        if "+" in url:
+            raise NoAnswerError("data-api.ecb.europa.eu could not be read")
+        return CURVE
+
+    reader = figures(slow)
+    reader.plan([series_for("dbnomics", FORWARD), series_for("dbnomics", SPOT)])
+    assert reader.about("dbnomics", FORWARD) and reader.about("dbnomics", SPOT)
+    assert len(asked) == 3
+
+
+def test_a_bank_that_is_down_is_asked_a_bounded_number_of_times():
+    asked = []
+
+    def down(url):
+        asked.append(url)
+        raise NoAnswerError("data-api.ecb.europa.eu could not be read")
+
+    reader = figures(down)
+    names = [f"ECB_YC_B.U2.EUR.4F.G_N_A.SV_C_YM.IF_{n}Y" for n in range(10, 34)]
+    reader.plan([series_for("dbnomics", name) for name in names])
+    for name in names * 2:
+        with pytest.raises(NoAnswerError):
+            reader.about("dbnomics", name)
+    assert len(asked) == 4 + 2 * 2  # four shared requests, and two of them asked again in halves
 
 
 def test_the_newest_day_is_reported_so_a_stale_series_can_be_seen():
