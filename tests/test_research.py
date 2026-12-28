@@ -1,3 +1,4 @@
+import http.client
 import urllib.error
 
 import pytest
@@ -119,6 +120,60 @@ def test_a_host_that_stays_busy_is_a_failed_read_not_an_endless_wait():
     assert len(waits) == 4 and sum(waits) <= 120
 
 
+def test_a_host_that_asks_for_a_longer_wait_than_a_run_can_give_is_not_asked_again_early():
+    def opener(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, 429, "busy", {"Retry-After": "3600"}, None)
+
+    with pytest.raises(ResearchError, match="HTTP 429"):
+        fetch_public("https://en.wikipedia.org/w/api.php?x=1", opener=opener, sleep=lambda s: pytest.fail("no wait"))
+
+
+def test_a_wait_written_as_a_date_is_understood():
+    from datetime import UTC, datetime, timedelta
+    from email.utils import format_datetime
+
+    when = format_datetime(datetime.now(UTC) + timedelta(seconds=30), usegmt=True)
+    waits = []
+
+    def opener(request, timeout):
+        if waits:
+            return b"{}"
+        raise urllib.error.HTTPError(request.full_url, 503, "busy", {"Retry-After": when}, None)
+
+    assert fetch_public("https://en.wikipedia.org/w/api.php?x=1", opener=opener, sleep=waits.append) == b"{}"
+    assert len(waits) == 1 and 25 <= waits[0] <= 30
+
+
+@pytest.mark.parametrize("fault", [ConnectionResetError(), TimeoutError(), http.client.IncompleteRead(b"{")])
+def test_a_connection_that_drops_is_a_failed_read(fault):
+    def opener(request, timeout):
+        raise fault
+
+    with pytest.raises(ResearchError, match="could not be read"):
+        fetch_public("https://en.wikipedia.org/w/api.php?x=1", opener=opener, sleep=lambda s: None)
+
+
+@pytest.mark.parametrize(
+    ("body", "says"),
+    [
+        (b'{"error":{"code":"cirrussearch-too-busy-error","info":"private words"}}', "cirrussearch-too-busy-error"),
+        (b'{"errors":[{"code":"ratelimited","text":"private words"}],"batchcomplete":true}', "ratelimited"),
+        (b'{"error":"private words"}', "no code given"),
+        (b"", "an empty body"),
+        (b"  \n", "an empty body"),
+        (b"<!DOCTYPE html><title>Just a moment...</title>", "a web page"),
+        (b"{}", "a shape this code does not know"),
+        (b"[]", "a shape this code does not know"),
+        (b'{"query":[]}'.replace(b"[]", b"[1]"), "a shape this code does not know"),
+    ],
+)
+def test_an_error_inside_a_200_answer_is_an_error_and_never_zero_sources(body, says):
+    """Seen live on 2026-12-28: Wikipedia's search answered 200 with cirrussearch-too-busy-error."""
+    with pytest.raises(ResearchError, match=says) as caught:
+        WikipediaResearch(fetch=lambda url: body, pause=lambda s: None).research("anything")
+    assert "private words" not in str(caught.value)
+
+
 def test_any_other_http_error_is_a_failed_read_at_once():
     def opener(request, timeout):
         raise busy(500)
@@ -129,7 +184,7 @@ def test_any_other_http_error_is_a_failed_read_at_once():
 
 def test_requests_to_wikipedia_are_spaced_out():
     pauses = []
-    research = WikipediaResearch(fetch=lambda url: b"{}", pause=pauses.append)
+    research = WikipediaResearch(fetch=lambda url: b'{"batchcomplete":true}', pause=pauses.append)
     research.research("one")
     research.research("two")
     assert pauses and all(p == SECONDS_BETWEEN_REQUESTS >= 1.0 for p in pauses)

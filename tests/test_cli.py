@@ -339,6 +339,7 @@ def as_a_real_run(monkeypatch):
     model = RealishModel(cli._fixture_reply, model_name="realish")
     monkeypatch.setattr(cli, "make_model", lambda route, env: model)
     monkeypatch.setattr(cli, "make_research", lambda *_: Found())
+    monkeypatch.setattr(cli, "make_official", lambda *_: None)
     monkeypatch.setattr(cli.pending, "refuse_if_pending", lambda *a, **k: 0)
     return model
 

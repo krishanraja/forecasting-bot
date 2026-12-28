@@ -6,7 +6,9 @@ forecast keeps the version it was made under.
 
 from __future__ import annotations
 
-METHOD_VERSION = "method-v3"  # v3: the model plans its searches, recent news is read, days left are counted
+# v4: ForecastBench questions about a central bank's own figure are given that figure (official.py), and an error
+# inside a 200 answer is an error. v3: the model plans its searches, recent news is read, days left are counted.
+METHOD_VERSION = "method-v4"
 LEDGER_SCHEMA = "forecast-ledger/1"
 
 # Probabilities are clipped to this band before they are written or posted. A forecast of 0 or 1 that

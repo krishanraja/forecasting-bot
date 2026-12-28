@@ -29,8 +29,14 @@ def tracked_text():
         yield name, path.read_text("utf-8")
 
 
-def test_there_are_exactly_the_four_workflows():
-    assert [w.name for w in WORKFLOWS] == ["ci.yml", "compare.yml", "forecastbench-build.yml", "metaculus-run.yml"]
+def test_there_are_exactly_the_five_workflows():
+    assert [w.name for w in WORKFLOWS] == [
+        "ci.yml",
+        "compare.yml",
+        "forecastbench-build.yml",
+        "metaculus-run.yml",
+        "read-daily.yml",
+    ]
 
 
 @pytest.mark.parametrize("name", DISPATCH_ONLY)
@@ -46,11 +52,32 @@ def test_dry_run_is_an_input_and_defaults_to_true(name):
     assert dry_run["type"] == "boolean" and dry_run["default"] is True
 
 
-def test_no_workflow_has_a_schedule_or_runs_on_a_push_or_a_merge():
+def test_only_the_daily_reading_has_a_schedule_and_nothing_runs_on_a_push_or_a_merge():
     for workflow in WORKFLOWS:
         _, triggers = load(workflow.name)
-        assert not {"schedule", "push", "pull_request_target", "workflow_run", "release"} & set(triggers), workflow.name
-        assert "cron" not in workflow.read_text("utf-8")
+        assert not {"push", "pull_request_target", "workflow_run", "release"} & set(triggers), workflow.name
+        if workflow.name != "read-daily.yml":
+            assert "schedule" not in triggers and "cron" not in workflow.read_text("utf-8"), workflow.name
+
+
+def test_the_daily_reading_holds_nothing_that_could_post_or_spend():
+    """Ruling (Krish, 2026-12-28): a daily reading of public sources, no forecast posted, no paid model call."""
+    document, triggers = load("read-daily.yml")
+    text = (REPO / ".github" / "workflows" / "read-daily.yml").read_text("utf-8")
+    assert triggers == {"schedule": [{"cron": "37 5 * * *"}], "workflow_dispatch": None}, "once a day, and no inputs"
+    assert document["permissions"] == {"contents": "read"}
+    assert document["concurrency"] == {"group": "read-daily", "cancel-in-progress": False}
+    for word in ("secrets", "vars.", "github.token", "GITHUB_TOKEN", "GH_TOKEN", "ALLOW_", "FLEET", "METACULUS"):
+        assert word not in text, word
+    (job,) = document["jobs"].values()
+    assert set(job) == {"runs-on", "timeout-minutes", "steps"}, "no permissions, environment or env of its own"
+    assert not any("env" in step for step in job["steps"])
+    runs = [step["run"] for step in job["steps"] if "run" in step]
+    assert [run for run in runs if "forecast-bot" in run] == ["uv run forecast-bot read-daily"]
+    assert not any(word in run for run in runs for word in ("git ", "gh ", "curl"))
+    assert job["steps"][0]["with"]["persist-credentials"] is False
+    kept = next(step for step in job["steps"] if "upload-artifact" in step.get("uses", ""))
+    assert kept["if"] == "always()" and 14 <= kept["with"]["retention-days"] <= 30
 
 
 def test_ci_runs_on_pull_requests_only_and_reads_no_secret():

@@ -31,7 +31,8 @@ from .forecaster import ask, binary_prompt, day_of, parse_dated_probabilities, p
 from .guardrails import BudgetExceededError, RunBudget, clip_probability, require_coverage
 from .ledger import ForecastEntry, Ledger, question_text_hash, utc_now
 from .model_client import ModelClient
-from .research import ResearchProvider, Source
+from .official import OfficialSeries
+from .research import ResearchError, ResearchProvider, Source
 
 PLATFORM = "forecastbench"
 REQUIRED_QUESTION_FIELDS = (
@@ -189,6 +190,32 @@ def render_question(question: Question, due: str, resolution_date: str | None = 
     return text.replace("{resolution_date}", resolution_date or "each of the dates listed below")
 
 
+def _sources(
+    question: Question,
+    due: str,
+    researcher: ResearchProvider,
+    official: OfficialSeries | None,
+    problems: list[str],
+) -> list[Source]:
+    """The publisher's own figures, where official.py knows them, then the research. Either is enough to go on.
+
+    A read that fails is always written down. If the figures are there, a busy Wikipedia does not cost the question.
+    """
+    figures: list[Source] = []
+    if official is not None:
+        try:
+            figures = official.about(question.source, question.id)
+        except ResearchError as error:
+            problems.append(f"{question.ledger_id}: the official figures were not read: {error}")
+    try:
+        return [*figures, *researcher.research(render_question(question, due))]
+    except ResearchError as error:
+        if not figures:
+            raise
+        problems.append(f"{question.ledger_id}: forecast from the official figures alone: {error}")
+        return figures
+
+
 def forecast_question_set(
     question_set: QuestionSet,
     *,
@@ -200,6 +227,7 @@ def forecast_question_set(
     run_id: str,
     today: date,
     clock: Callable[[], str] = utc_now,
+    official: OfficialSeries | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Forecast each question once. Every forecast goes to the ledger before it goes into the returned list."""
     forecasts: list[dict[str, Any]] = []
@@ -212,7 +240,7 @@ def forecast_question_set(
             problems.append(f"stopped at {question.ledger_id}: {error}")
             break
         try:
-            sources: list[Source] = researcher.research(render_question(question, due))
+            sources = _sources(question, due, researcher, official, problems)
             prompt = binary_prompt(
                 question=render_question(question, due),
                 background="" if question.background == "N/A" else question.background,

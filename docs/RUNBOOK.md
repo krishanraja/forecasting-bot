@@ -13,9 +13,10 @@ A forecast posted in public is permanent and carries Krish's name. So this runbo
 | `Metaculus run` workflow | Reads a tournament's open questions, researches and forecasts the binary ones, writes the ledger | Only with both switches. Then it posts a prediction and a comment for each question |
 | `ForecastBench build` workflow | Downloads a question set, forecasts it, builds and checks the forecast set file | Never. It makes a file. Uploading is a person's step |
 | `Compare with the crowd` workflow | Forecasts questions a real-money market has already priced, with plain and with planned research, and says how far apart they are | Never. It has no posting switch |
+| `Read daily` workflow | Every day at 05:37 UTC, reads the newest ForecastBench questions, their live prices and the public research sources, and says how many answered | Never. It makes no forecast and no model call, and holds no secret |
 | `CI` workflow | Lint, tests, the ledger's chain, the ledger compared with the base branch's copy, quality manual, on pull requests | No |
 
-There is no schedule. See "What no schedule costs" below.
+Only `Read daily` has a schedule, and it only reads. See "The daily reading" and "What no forecasting schedule costs" below.
 
 ## The two switches
 
@@ -26,7 +27,7 @@ A real run needs the box unticked and the variable set. With the box unticked an
 
 There is a third switch, for spending, and it is apart from the two above: the repository variable `ALLOW_PAID_MODEL_CALLS`, absent by default. Any run with model route `fleet` is a paid model call, in a dry run too. Unless the variable is exactly `true`, such a run stops with `REFUSED`, names the variable, and makes no model call. `ALLOW_REAL_SUBMISSION` does not stand in for it, and it does not stand in for `ALLOW_REAL_SUBMISSION`.
 
-A real run is also refused unless it is started from the default branch, the default branch has not moved since, and no earlier real run's ledger lines are still waiting in a `ledger/run-*` branch. That keeps two runs from extending the same last line of the ledger. Both workflows also share one queue, so they never run at the same time.
+A real run is also refused unless it is started from the default branch, the default branch has not moved since, and no earlier real run's ledger lines are still waiting in a `ledger/run-*` branch. That keeps two runs from extending the same last line of the ledger. The two workflows that can post also share one queue, so they never run at the same time.
 
 ## Names of secrets and variables
 
@@ -187,9 +188,23 @@ How to read the lines. `always 0.5` is given for everything, and again for Forec
 | A forecast line with `dry_run: false` and no `posted` line after it | The post failed, or the run died between the post and the next line | Check the question on Metaculus. If no forecast is there, the next run forecasts it again. If one is there, record it (PowerShell): `uv run forecast-bot ledger mark-posted --question-id <id> --probability <as Metaculus shows it> --posted-at <UTC time>`. It refuses if the number does not match the ledger. Commit the ledger on a new branch named `ledger/run-posted-<id>`, push the branch, open a pull request from it and merge that before the next real run; never push the result straight to the default branch |
 | `forecast-bot ledger verify` or the step `The ledger only grows` fails in CI | A ledger line was changed, moved or removed, or the file no longer starts with the base branch's copy | Do not merge. Restore the file from main and add lines only |
 
-## What no schedule costs
+## The daily reading
 
-Metaculus bot tournaments open questions for a short time; the template bot runs every 20 minutes to catch them. A bot started by hand will miss most of them, and MiniBench more so. ForecastBench suits a hand-started bot better: one round every two weeks, a full day to answer. Adding a schedule is Krish's decision, and it would be a standing permission to publish.
+`Read daily` runs at 05:37 UTC (GitHub may start it late) and can be started by hand from the Actions tab. It has no fields to fill in. On this computer: `uv run forecast-bot read-daily`, which writes `out/read-daily/summary.md` and `out/read-daily/reading.json`. On GitHub the same two files are kept with the run for 30 days, and the summary is shown on the run's page. Nothing is committed.
+
+It counts each read once, as one of four things: **read** (something usable came back), **empty** (the source answered and had nothing), **refused** (no answer, or an answer that is not data) and **stale** (the newest entry is too old). Only the first counts. The run is red when under 90% of the expected sources were read, when any one source gave nothing at all, or when no questions were read.
+
+| What you see | What it means | What to do |
+|---|---|---|
+| `Wikipedia articles ... refused`, with `HTTP 429` or `too-busy` | Wikipedia is refusing the shared address the run came from | Nothing, if it is one day. If it lasts a week, a named contact in the reader's introduction is what Wikipedia asks for (decision 12) |
+| `nothing was read from: European Central Bank`, `could not be read` | The bank's service did not answer within two minutes | Nothing, if it is one day. The service was slow when it was measured on 28 December 2026 |
+| `the question set was not read`, or a stale set | ForecastBench has moved its files or is late with a round | Look at its datasets repository, then have a session change `src/forecast_bot/crowd.py` |
+| `a shape this code does not know` | A source changed its answers | A session reads the source by hand and records a new fixture |
+| No run at all for some days | GitHub stops schedules in a public repository after 60 days with no commits | Press Enable on the workflow's page |
+
+## What no forecasting schedule costs
+
+Metaculus bot tournaments open questions for a short time; the template bot runs every 20 minutes to catch them. A bot started by hand will miss most of them, and MiniBench more so. ForecastBench suits a hand-started bot better: one round every two weeks, a full day to answer. Adding a schedule that forecasts is Krish's decision, and it would be a standing permission to publish. The daily reading is not that: it was allowed on 28 December 2026 for reading only.
 
 ## Decisions that are Krish's
 
@@ -198,9 +213,10 @@ Metaculus bot tournaments open questions for a short time; the template bot runs
 3. Registering this repository as the caller `forecasting-bot` on Control Center's fleet model route, and which cheap model.
 4. The cost cap for a real ForecastBench round, and the daily-cap allowance on Control Center's route that a full set of about 485 calls needs (step 5.5).
 5. Setting `ALLOW_REAL_SUBMISSION`, each time, and setting `ALLOW_PAID_MODEL_CALLS` for as long as runs on the fleet route may spend.
-6. Whether there is ever a schedule.
+6. Whether there is ever a schedule that forecasts. He has ruled on reading only: once a day, no forecast, no paid model call (28 December 2026).
 7. The North Star (`docs/NORTH_STAR.md` is a proposal).
 8. A licence for this repository.
 9. Which tournaments to enter, and whether to apply for Metaculus's model credits.
 10. Registering this repository in ai-harness's fleet list, which brings the canon block, the docs steward and the closeout fold.
 11. Whether a public repository should name private systems (Control Center, the private observatory, ai-harness) in its documents and code comments at all. Today it names them and copies nothing from them. This was review finding 13 and it is left as it was, for Krish to rule on.
+12. Whether the reader may introduce itself with this repository's public address. Wikipedia asks automated readers for a way to reach their owner and limits those that give none. The address carries his name, so no session adds it without his yes.
