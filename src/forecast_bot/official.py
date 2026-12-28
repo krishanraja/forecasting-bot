@@ -31,7 +31,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 
-from .research import EmptyAnswerError, Fetch, ResearchError, Source, fetch_public, json_body, now_iso
+from .research import EmptyAnswerError, Fetch, NoAnswerError, ResearchError, Source, fetch_public, json_body, now_iso
 
 ECB = "European Central Bank"
 NY_FED = "Federal Reserve Bank of New York"
@@ -39,6 +39,7 @@ VALUES = 10  # two working weeks
 SECONDS_BETWEEN_REQUESTS = 1.0
 TIMEOUT_SECONDS = 120.0
 ECB_SERIES_PER_REQUEST = 6
+HALVED_REQUESTS = 2  # how many shared requests may be asked again in halves before the service counts as down
 _ECB_ID = re.compile(r"^ECB_([A-Z]{2,5})_([A-Z0-9_]+(?:\.[A-Z0-9_]+)+)$")
 # FRED series that are copies of the New York Fed's own: (the rate's address, the field, what it is).
 _NY_FED = {
@@ -152,6 +153,8 @@ class OfficialSeries:
         self._bodies: dict[str, tuple[bytes, str] | ResearchError] = {}
         self._address: dict[Series, str] = {}  # the shared address each ECB series was asked for at
         self._asked_before = False
+        self._halved: set[str] = set()  # shared addresses split in two, and the smaller ones that are not split again
+        self._asked_once_only: set[str] = set()
         self._lock = threading.Lock()
 
     def plan(self, wanted: list[Series]) -> None:
@@ -181,8 +184,25 @@ class OfficialSeries:
             raise kept
         return kept
 
+    def _shared_body(self, series: Series) -> tuple[bytes, str]:
+        """A shared request the bank never answered is asked once more in two halves. A refusal is never asked again."""
+        address = self._address.get(series, series.url)
+        try:
+            return self._body(address)
+        except NoAnswerError:
+            members = sorted((one for one, at in self._address.items() if at == address), key=lambda one: one.key)
+            if len(members) < 2 or address in self._asked_once_only or len(self._halved) >= HALVED_REQUESTS:
+                raise
+            middle = (len(members) + 1) // 2
+            self._halved.add(address)
+            for half in (members[:middle], members[middle:]):
+                smaller = _together(half)
+                self._address |= dict.fromkeys(half, smaller)
+                self._asked_once_only.add(smaller)
+            return self._body(self._address[series])
+
     def read(self, series: Series) -> Figures:
-        body, read_at = self._body(self._address.get(series, series.url))
+        body, read_at = self._shared_body(series)
         if series.publisher == ECB:
             title, rows = _ecb_rows(body).get(f"{series.flow}.{series.key}", ("", []))
         else:
