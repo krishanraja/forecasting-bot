@@ -19,10 +19,10 @@
 
 ### The two switches
 
-- **Bar.** Nothing is posted, and no set is built under Krish's name, unless `dry_run` is false on that run and the variable `ALLOW_REAL_SUBMISSION` is `yes`. Nothing is spent on a model unless the variable `ALLOW_PAID_MODEL_CALLS` is exactly `true`, in a dry run too. No schedule, no post on a merge ([AGENTS.md](../AGENTS.md), rule 1).
+- **Bar.** Nothing is posted, and no set is built under Krish's name, unless `dry_run` is false on that run and the variable `ALLOW_REAL_SUBMISSION` is `yes`. Nothing is spent on a model unless the variable `ALLOW_PAID_MODEL_CALLS` is exactly `true`, in a dry run too. No schedule but the daily reading, which can do neither, and no post on a merge ([AGENTS.md](../AGENTS.md), rule 1).
 - **Good.** `tests/test_cli.py`: with `--dry-run false` and no variable the command exits 2 and writes no file; a dry run on the fleet route without the spending variable exits 2, names the variable and makes no call.
 - **Bad.** 25 December, found in review before any run: a dry run with model route `fleet` would have made a paid call with neither switch set. Five walls also had no test: the refusal to submit from fixture research, the refusal to submit from a questions file, the model name given twice, the ledger's canonical form, and secret printing beyond `echo`. Each now has one.
-- **Check.** Blocks the merge: `uv run pytest` runs `tests/test_repository_walls.py` (each workflow starts by hand only, `dry_run` defaults to true, the job holding secrets cannot write, inputs never reach a shell by pasting, the spending variable comes only from the repository's variables, every action is pinned to a full commit SHA, and no step prints a secret by `echo`, `printenv`, an environment dump, a secrets context turned to text, or a shell trace), `tests/test_guardrails.py` and `tests/test_cli.py`. They read the workflow files; they cannot see the repository's variables or who may set them, and the secret-printing check knows the ways listed in it, not every way.
+- **Check.** Blocks the merge: `uv run pytest` runs `tests/test_repository_walls.py` (each workflow that could post starts by hand only, only `read-daily.yml` has a schedule and it holds no secret, variable or input, `dry_run` defaults to true, the job holding secrets cannot write, inputs never reach a shell by pasting, the spending variable comes only from the repository's variables, every action is pinned to a full commit SHA, and no step prints a secret by `echo`, `printenv`, an environment dump, a secrets context turned to text, or a shell trace), `tests/test_guardrails.py` and `tests/test_cli.py`. They read the workflow files; they cannot see the repository's variables or who may set them, and the secret-printing check knows the ways listed in it, not every way.
 - **Judge.** Krish, reading `Mode:` on the first line of each run's log.
 - **Last result.** 25 December: an independent reviewer planted 44 faults, one at a time; 39 failed a test, among them a schedule, a default of false and a hard-coded variable. The 5 that survived reached a second repair pass the same day and each now fails a test, as does each of the other fixes of that pass: 49 faults were planted one at a time in a scratch copy and every one turned a test red. No workflow that could post has run on GitHub.
 - **Raise it.** After the first dry run on GitHub, confirm the bot account shows no forecast, and write that here.
@@ -85,14 +85,25 @@
 
 ### Public research
 
-- **Bar.** Only the hosts in `PUBLIC_HOSTS`, over https, on every hop: a redirect to any other host is refused. A failed read is an error, never zero sources passed off as research (`src/forecast_bot/research.py`). The model names the searches (`src/forecast_bot/planning.py`), and recent news is added when it shares two rare words with the question (`src/forecast_bot/news.py`).
+- **Bar.** Only the hosts in `PUBLIC_HOSTS`, over https, on every hop: a redirect to any other host is refused. A failed read is an error, never zero sources passed off as research (`src/forecast_bot/research.py`). The model names the searches (`src/forecast_bot/planning.py`), and recent news is added when it shares two rare words with the question (`src/forecast_bot/news.py`). A ForecastBench question about a figure the European Central Bank or the New York Fed publishes is given that exact figure (`src/forecast_bot/official.py`), and a near match is never used in its place.
 - **Good.** `tests/test_research.py` reads a recorded Wikipedia answer into three sources in rank order.
-- **Bad.** 25 December, while recording that fixture: Wikipedia answered 200 with an HTML error page for one user agent. The code now treats a body that is not JSON as a failed read.
-- **Check.** Blocks the merge: `uv run pytest` runs `tests/test_better_research.py` and `tests/test_research.py` (private and look-alike hosts are refused, as a first address and as the target of a redirect). It does not judge whether a source helps the forecast.
+- **Bad.** 25 December, while recording that fixture: Wikipedia answered 200 with an HTML error page for one user agent. The code now treats a body that is not JSON as a failed read. 28 December: Wikipedia answered 200 with an error of its own inside (`cirrussearch-too-busy-error`), which read as "no sources" until that day.
+- **Check.** Blocks the merge: `uv run pytest` runs `tests/test_better_research.py`, `tests/test_official.py` and `tests/test_research.py` (private and look-alike hosts are refused, as a first address and as the target of a redirect; an empty, unreadable or error answer is never "nothing found"). It does not judge whether a source helps the forecast.
 - **Judge.** A person reading the reports of a dry run.
-- **Last result.** 25 December, live, 20 real ForecastBench questions: a source for 17 (85%), none for 2 (both share-price questions), and 1 lost to HTTP 429 after four tries. The 20 took about 8 minutes because Wikipedia throttled the reads. Under the 95% a round needs. 27 December, live, with searches typed by hand: a question on the president's wealth found "Wealth of Donald Trump", where plain research had found the New York Mets. Not yet measured with the model's own searches.
+- **Last result.** 25 December, live, 20 real ForecastBench questions: a source for 17 (85%), none for 2 (both share-price questions), and 1 lost to HTTP 429 after four tries. The 20 took about 8 minutes because Wikipedia throttled the reads. Under the 95% a round needs. 27 December, live, with searches typed by hand: a question on the president's wealth found "Wealth of Donald Trump", where plain research had found the New York Mets. Not yet measured with the model's own searches. 28 December, live: the two central banks' figures answer 31 of the 485 questions in the set of 20 December (26 and 5).
 - **Raise it.** Run `compare.yml` on the fleet route and read the verdict. Then run a full ForecastBench dry run with live research on GitHub and read the two coverage lines.
 - **Stop when.** Fewer than 5% of questions in a round end with no source.
+
+### The daily reading
+
+- **Bar.** Once a day, read what a forecast would read and say truthfully how much of it answered. Red when under 90% of the expected sources were read, when any one source gave nothing, or when no questions were read. It can never forecast, spend, post or write the ledger (`src/forecast_bot/daily.py`).
+- **Good.** `tests/test_daily.py` starts the command in a fresh process and finds none of the code that posts, spends or records among what was loaded.
+- **Bad.** 28 December, found by running it live: asking the European Central Bank for 26 series one at a time timed out, and three refusals in a row then hid that the rest had never been asked. Neighbouring series now share a request.
+- **Check.** Blocks the merge: `uv run pytest` runs `tests/test_daily.py` (each way a source can fail has its own word, one host down fails the day, old answers do not count) and `tests/test_repository_walls.py` (the workflow's schedule, permissions and command). They use recorded answers. They cannot tell whether GitHub ran the schedule.
+- **Judge.** The table on the run's page.
+- **Last result.** 28 December, run live from a cloud session, not yet from GitHub: red, as it should have been. 38 of 47 expected sources were read (81%). The question set, the live prices, the news pages and all 31 central bank figures answered. Wikipedia refused 9 of its 10 searches with HTTP 429, even with ten seconds between them; earlier the same day it had refused 2 of 20.
+- **Raise it.** Read the first seven runs on GitHub and write here which sources refuse its addresses.
+- **Stop when.** Thirty runs in a row have finished and every red one named a real fault.
 
 ### The comparison with the crowd
 
@@ -158,3 +169,6 @@
 | 25 December | Research would have followed a redirect off the allowed host | `tests/test_research.py`: refused, and the second request is never made |
 | 25 December | Actions were pinned by tag, which can be moved | `tests/test_repository_walls.py`: every `uses:` is a full commit SHA with its tag in a comment |
 | 25 December | The fleet secret and caller went by names Control Center never registered | `tests/test_repository_walls.py` and `tests/test_model_client.py`: `FLEET_MODEL_TOKEN` and `forecasting-bot`, and the old names appear nowhere |
+| 28 December | An error inside a 200 answer from Wikipedia read as "this question has no sources" | `tests/test_research.py`: the error is named, and an answer of an unknown shape is an error too |
+| 28 December | An unreadable price list read as "no market has a price" | `tests/test_better_research.py`: an empty, unreadable or misshapen list is an error |
+| 28 December | A host that asked for a long wait was asked again after 30 seconds | `tests/test_research.py`: the wait is kept, or the host is not asked again |

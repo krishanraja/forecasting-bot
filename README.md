@@ -4,11 +4,11 @@ A public forecasting bot. Every forecast it makes is dated, written to an append
 
 **Outcome it exists to get:** a public, third-party-scored record that shows whether the bot sees what is coming before it is obvious. The number that would measure it is a proposal waiting on Krish: [docs/NORTH_STAR.md](docs/NORTH_STAR.md). Where it stands today: [NOW.md](NOW.md).
 
-**Nothing has been posted.** No account exists, no schedule exists, and every workflow is a dry run unless Krish does two separate things on purpose.
+**Nothing has been posted.** Every workflow that could post starts by hand and is a dry run unless Krish does two separate things on purpose. One workflow runs on a schedule: once a day it reads the public sources and says how many answered. It cannot forecast, spend or post.
 
 ## How it works
 
-1. **Research.** For each question the bot reads public pages only (`src/forecast_bot/research.py`). The model first names up to three things to look up; the bot reads those Wikipedia articles and the last 14 days of its news pages (`src/forecast_bot/planning.py`, `src/forecast_bot/news.py`). No source, no forecast. Whether that is good enough is measured, not claimed: `forecast-bot compare`.
+1. **Research.** For each question the bot reads public pages only (`src/forecast_bot/research.py`). The model first names up to three things to look up; the bot reads those Wikipedia articles and the last 14 days of its news pages (`src/forecast_bot/planning.py`, `src/forecast_bot/news.py`). A ForecastBench question about a figure the European Central Bank or the New York Fed publishes is also given that figure, from the bank itself (`src/forecast_bot/official.py`). No source, no forecast. Whether that is good enough is measured, not claimed: `forecast-bot compare`.
 2. **Model.** One prompt goes through one door, `ModelClient` (`src/forecast_bot/model_client.py`). The bot holds no provider key.
 3. **Guardrails.** The probability is clipped to 0.02 to 0.98, and a run stops at its question cap and its cost cap (`src/forecast_bot/guardrails.py`).
 4. **Ledger first.** The forecast is appended to the ledger (`ledger/README.md`) before anything is posted. A posted forecast is never rewritten. The ledger's chain is checked within the file, and every pull request is checked against the base branch's copy, which must be the exact start of the new one.

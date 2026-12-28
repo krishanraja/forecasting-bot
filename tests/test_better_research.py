@@ -3,6 +3,7 @@
 import json
 import threading
 import time
+import urllib.error
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
@@ -341,6 +342,81 @@ def test_the_real_question_set_is_understood():
 def test_the_crowds_hosts_are_the_only_ones_read(url):
     with pytest.raises(ResearchError, match="refused"):
         crowd.fetch(url)
+
+
+def _busy_then(*answers):
+    left = list(answers)
+
+    def opener(request, timeout):
+        answer = left.pop(0)
+        if isinstance(answer, int):
+            raise urllib.error.HTTPError(request.full_url, answer, "busy", {"Retry-After": "7"}, None)
+        return answer
+
+    return opener
+
+
+@pytest.mark.parametrize("code", [429, 503])
+def test_a_busy_price_list_is_asked_once_more_after_the_wait_it_names(code):
+    waits = []
+    url = f"https://{crowd.PRICES_HOST}/markets?x=1"
+    assert crowd.fetch(url, opener=_busy_then(code, b"[]"), sleep=waits.append) == b"[]" and waits == [7.0]
+    with pytest.raises(ResearchError, match=f"HTTP {code}"):
+        crowd.fetch(url, opener=_busy_then(code, code, b"[]"), sleep=waits.append)
+    assert len(waits) == 2, "one retry, not more"
+
+
+@pytest.mark.parametrize(
+    ("body", "says"),
+    [
+        (b"", "an empty body"),
+        (b"<html>Just a moment...</html>", "a web page"),
+        (b'{"error":"too many"}', "a shape this code does not know"),
+        (b'["x"]', "a shape this code does not know"),
+        (b"[]", "knew none of the 1 markets"),
+    ],
+)
+def test_prices_that_did_not_arrive_are_an_error_and_never_no_prices(body, says):
+    item = listed("Will the Danube freeze in Vienna?")
+
+    def read(url):
+        return json.dumps({"questions": [item]}).encode() if url.startswith(crowd.SETS) else body
+
+    with pytest.raises(ResearchError, match=says):
+        crowd.questions(5, "s.json", read=read, now=NOW)
+
+
+def test_one_group_of_closed_markets_does_not_cost_the_others():
+    towns = [f"Will town{i} elect person{i}?" for i in range(crowd.PRICES_PER_REQUEST + 1)]
+    items = [listed(text) for text in towns]
+    pool = crowd.candidates({"questions": items}, NOW)
+    answers = [json.dumps([priced(i) for i in pool[:-1]]).encode(), b"[]"]
+
+    def read(url):
+        return json.dumps({"questions": items}).encode() if url.startswith(crowd.SETS) else answers.pop(0)
+
+    assert len(crowd.questions(99, "s.json", read=read, now=NOW)) == crowd.PRICES_PER_REQUEST
+
+
+def test_the_newest_set_is_read_from_its_pointer_and_nothing_else_passes_for_a_name():
+    assert crowd.latest_set_name(lambda url: b"2026-12-20-llm.json") == "2026-12-20-llm.json"
+    for body in (b"", b"<html>", b"../../secrets.json", b"2026-12-20-llm.json/../x"):
+        with pytest.raises(ResearchError, match="did not name"):
+            crowd.latest_set_name(lambda url, body=body: body)
+
+
+@pytest.mark.parametrize(
+    ("body", "says"),
+    [
+        (b'{"error":{"code":"maxlag"}}', "maxlag"),
+        (b"", "an empty body"),
+        (b"<html>", "a web page"),
+        (b'{"batchcomplete":true,"query":{"pages":[{"title":"x","missing":true}]}}', "held no items"),
+    ],
+)
+def test_two_weeks_with_no_news_at_all_is_a_failed_read(body, says):
+    with pytest.raises(ResearchError, match=says):
+        events(lambda url: body).about({"a"})
 
 
 def test_the_crowd_is_not_a_research_source():

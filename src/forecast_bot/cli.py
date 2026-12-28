@@ -16,6 +16,7 @@ from . import compare, config, crowd, forecastbench, pending, scorer
 from .guardrails import GuardrailError, RunBudget, require_coverage, submission_allowed
 from .ledger import Ledger, LedgerError, utc_now
 from .model_client import FixtureModelClient, FleetRouteModelClient, ModelClient, ModelError
+from .official import OfficialSeries, series_for
 from .planning import PlannedResearch
 from .research import FixtureResearch, ResearchError, ResearchProvider, Source, WikipediaResearch
 
@@ -51,6 +52,16 @@ def make_research(name: str, model: ModelClient, budget: RunBudget) -> ResearchP
     if name == "fixture":
         return FixtureResearch([Source("https://example.invalid/fixture", "Fixture source", utc_now())])
     return PlannedResearch(model, budget)
+
+
+def make_official(name: str, question_set: forecastbench.QuestionSet) -> OfficialSeries | None:
+    """The central banks' own figures, for a run with live research. A fixture run reads nothing."""
+    if name == "fixture":
+        return None
+    figures = OfficialSeries()
+    wanted = [series_for(question.source, question.id) for question in question_set.questions]
+    figures.plan([series for series in wanted if series is not None])
+    return figures
 
 
 def run_id(env: Mapping[str, str]) -> str:
@@ -233,6 +244,7 @@ def cmd_fb_build(args: argparse.Namespace, env: Mapping[str, str]) -> int:
         dry_run=not submit,
         run_id=run_id(env),
         today=datetime.now(UTC).date(),
+        official=make_official(args.research, question_set),
     )
     for line in problems:
         print(f"PROBLEM {line}")
@@ -370,7 +382,12 @@ def ledger_for(args: argparse.Namespace, submit: bool) -> Ledger:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="forecast-bot", description=__doc__)
+    parser = argparse.ArgumentParser(
+        prog="forecast-bot",
+        description=__doc__,
+        epilog="One more command, `forecast-bot read-daily`, reads the public sources and does nothing else. It is "
+        "not in this file on purpose: it runs without loading any code that can post, spend or write the ledger.",
+    )
     commands = parser.add_subparsers(dest="command", required=True)
 
     metaculus = commands.add_parser("metaculus", help="forecast a Metaculus tournament")

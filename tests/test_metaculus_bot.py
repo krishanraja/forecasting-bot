@@ -286,7 +286,8 @@ def test_a_question_that_carries_no_date_is_given_none_in_the_prompt(tmp_path):
 
 
 def test_the_prompt_is_pinned_so_a_change_of_wording_is_a_change_of_method():
-    """These hashes are of the whole prompt under method-v3. If one moves, the prompt changed: bump
+    """These hashes are of the whole prompt under method-v3, kept by method-v4, which changed the research and not
+    the words. If one moves, the prompt changed: bump
     METHOD_VERSION (AGENTS.md rule 7) and only then write the new hash here."""
     import hashlib
     from datetime import date
@@ -304,7 +305,7 @@ def test_the_prompt_is_pinned_so_a_change_of_wording_is_a_change_of_method():
         )
         return hashlib.sha256(prompt.encode("utf-8")).hexdigest()
 
-    assert config.METHOD_VERSION == "method-v3"
+    assert config.METHOD_VERSION == "method-v4"
     assert pinned() == PROMPT_HASHES["no dates"]
     assert pinned(closes="2026-12-30", resolves="2027-01-02") == PROMPT_HASHES["close and resolution dates"]
     assert pinned(dates=["2027-01-19", "2027-03-20"], closes="2026-12-31") == PROMPT_HASHES["dated answers"]

@@ -4,12 +4,16 @@ A research provider returns a list of sources. A forecast with no source is refu
 Every request goes through `fetch_public`, which allows only the hosts in PUBLIC_HOSTS, so nothing here can read
 Control Center, the private observatory or any other private system, whatever a question's text says.
 
-Everything live comes from English Wikipedia, through the MediaWiki Action API (no key): its articles here, and
-its daily news pages in news.py. planning.py puts the two together after the model has named what to look up.
+Articles come from English Wikipedia, through the MediaWiki Action API (no key), and so do the daily news pages in
+news.py. planning.py puts the two together after the model has named what to look up. official.py adds published
+figures from two central banks, for the ForecastBench questions that ask about exactly those figures.
+
+An answer that cannot be understood is an error with a name, never "nothing was found".
 """
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import threading
@@ -20,18 +24,23 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Protocol
 
-PUBLIC_HOSTS = frozenset({"en.wikipedia.org"})
+PUBLIC_HOSTS = frozenset({"en.wikipedia.org", "data-api.ecb.europa.eu", "markets.newyorkfed.org"})
 USER_AGENT = "forecasting-bot/0.1"
 MAX_QUERY_CHARS = 300  # MediaWiki refuses a search string longer than this.
 MAX_TRIES = 5
-MAX_WAIT_SECONDS = 30.0
+MAX_WAIT_SECONDS = 60.0  # A host that asks for longer is not asked again this run. Wikipedia has asked for 39.
 SECONDS_BETWEEN_REQUESTS = 2.0  # Wikipedia answered 429 to back-to-back reads on 2026-12-25 and 27.
 
 
 class ResearchError(Exception):
     pass
+
+
+class EmptyAnswerError(ResearchError):
+    """The host answered properly and had nothing to give. Kept apart from an answer that could not be read."""
 
 
 @dataclass(frozen=True)
@@ -100,22 +109,72 @@ def fetch_public(
 ) -> bytes:
     """Read one allowed public page. A busy answer (429 or 503) is retried a few times, slowly, then given up."""
     assert_public(url)
+    return read_with_retry(url, timeout, opener=opener, sleep=sleep, tries=tries)
+
+
+def read_with_retry(
+    url: str, timeout: float, *, opener: Opener = _open, sleep: Callable[[float], None] = time.sleep, tries: int
+) -> bytes:
+    """The caller has already checked the address. The host's Retry-After is obeyed, or it is not asked again."""
+    host = urllib.parse.urlsplit(url).hostname
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     for attempt in range(1, tries + 1):
         try:
             return opener(request, timeout)
         except urllib.error.HTTPError as error:
-            if error.code not in (429, 503) or attempt == tries:
-                raise ResearchError(f"{urllib.parse.urlsplit(url).hostname} answered HTTP {error.code}") from error
-            sleep(min(MAX_WAIT_SECONDS, _retry_after(error) or 5.0 * attempt))
-        except (urllib.error.URLError, TimeoutError) as error:
-            raise ResearchError(f"{urllib.parse.urlsplit(url).hostname} could not be read") from error
+            asked = _retry_after(error)
+            wait = 5.0 * attempt if asked is None else asked
+            if error.code not in (429, 503) or attempt == tries or wait > MAX_WAIT_SECONDS:
+                raise ResearchError(f"{host} answered HTTP {error.code}") from error
+            sleep(wait)
+        except (OSError, http.client.HTTPException) as error:  # refused, timed out, or cut off part way
+            raise ResearchError(f"{host} could not be read") from error
     raise ResearchError("no attempt was made")
 
 
 def _retry_after(error: urllib.error.HTTPError) -> float | None:
-    value = error.headers.get("Retry-After") if error.headers else None
-    return float(value) if value and value.isdigit() else None
+    """The wait the host asked for, in seconds. It may be written as a number or as a date."""
+    value = (error.headers.get("Retry-After") or "").strip() if error.headers else ""
+    if value.isdigit():
+        return float(value)
+    try:
+        return max(0.0, (parsedate_to_datetime(value) - datetime.now(UTC)).total_seconds())
+    except (TypeError, ValueError):
+        return None
+
+
+def json_body(body: bytes, who: str) -> object:
+    """The answer as JSON, or an error that says what came instead. The body itself is never repeated."""
+    text = body.decode("utf-8", errors="replace").strip()
+    if not text:
+        raise ResearchError(f"{who} answered with an empty body")
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as error:
+        what = ": it is a web page, such as an error or a bot check" if text.startswith("<") else ""
+        raise ResearchError(f"{who} answered with a body that is not JSON{what}") from error
+
+
+def mediawiki_query(body: bytes, who: str) -> dict:
+    """The `query` part of a MediaWiki answer, empty when it searched and found nothing.
+
+    MediaWiki reports its own errors inside a 200 answer. Read as "no pages", a refusal would look like research
+    that found nothing.
+    """
+    payload = json_body(body, who)
+    if not isinstance(payload, dict):
+        raise ResearchError(f"{who} answered in a shape this code does not know")
+    problem = payload.get("error") or payload.get("errors")
+    if problem:
+        first = problem[0] if isinstance(problem, list) else problem
+        code = re.sub(r"[^A-Za-z0-9_-]", "", str(first.get("code", "")))[:40] if isinstance(first, dict) else ""
+        raise ResearchError(f"{who} answered with an error of its own: {code or 'no code given'}")
+    if "query" not in payload and "batchcomplete" not in payload:
+        raise ResearchError(f"{who} answered in a shape this code does not know")
+    query = payload.get("query") or {}
+    if not isinstance(query, dict):
+        raise ResearchError(f"{who} answered in a shape this code does not know")
+    return query
 
 
 def now_iso() -> str:
@@ -187,12 +246,7 @@ class WikipediaResearch:
                 self._pause(SECONDS_BETWEEN_REQUESTS)
             self._asked_before = True
             body = self._fetch(url)
-        try:
-            payload = json.loads(body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as error:
-            # Wikimedia can answer 200 with an HTML error page. That is a failed read, not an empty result.
-            raise ResearchError("Wikipedia answered with a body that is not JSON") from error
-        pages = (payload.get("query") or {}).get("pages") or []
+        pages = mediawiki_query(body, "Wikipedia").get("pages") or []
         retrieved = self._clock()
         sources = []
         for page in sorted(pages, key=lambda p: p.get("index", 0)):

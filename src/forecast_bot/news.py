@@ -9,7 +9,6 @@ GDELT answered HTTP 429 to a single request from a shared address, which is what
 
 from __future__ import annotations
 
-import json
 import math
 import re
 import urllib.parse
@@ -18,7 +17,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
-from .research import Fetch, ResearchError, Source, fetch_public, meaning_words, now_iso
+from .research import Fetch, ResearchError, Source, fetch_public, meaning_words, mediawiki_query, now_iso
 
 DAYS = 14
 MAX_ITEMS = 6
@@ -113,27 +112,30 @@ class CurrentEvents:
         }
         return "https://en.wikipedia.org/w/api.php?" + urllib.parse.urlencode(params)
 
-    def _load(self) -> list[NewsItem]:
+    def items(self) -> list[NewsItem]:
+        """Every item of the last days. None at all, over two weeks, is a failed read and never "no news".
+
+        A busy answer has already been waited out and asked again by the time `fetch` gives up.
+        """
         if self._items is None:
-            try:
-                payload = json.loads(self._fetch(self.url()).decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError) as error:
-                raise ResearchError("the news pages answered with a body that is not JSON") from error
+            query = mediawiki_query(self._fetch(self.url()), "Wikipedia's news pages")
             by_title = {page_title(self._today() - timedelta(days=b)): b for b in range(self._days)}
             items: list[NewsItem] = []
-            for page in (payload.get("query") or {}).get("pages") or []:
+            for page in query.get("pages") or []:
                 back = by_title.get(page.get("title", ""))
                 revisions = page.get("revisions") or []
                 if back is None or not revisions:
                     continue  # today's page may not have been started
                 text = ((revisions[0].get("slots") or {}).get("main") or {}).get("content", "")
                 items += items_of(self._today() - timedelta(days=back), text)
+            if not items:
+                raise ResearchError("Wikipedia's news pages held no items this code could read")
             self._items, self._read_at = items, self._clock()
         return self._items
 
     def about(self, words: set[str]) -> list[Source]:
         """One source for each day that has a matching item, newest day first."""
-        chosen = matching(self._load(), words)
+        chosen = matching(self.items(), words)
         sources = []
         for day in sorted({item.day for item in chosen}, reverse=True):
             lines = " / ".join(item.text for item in chosen if item.day == day)

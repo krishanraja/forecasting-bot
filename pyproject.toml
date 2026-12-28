@@ -9,7 +9,7 @@ dependencies = [
 ]
 
 [project.scripts]
-forecast-bot = "forecast_bot.cli:main"
+forecast-bot = "forecast_bot.entry:main"
 
 [dependency-groups]
 dev = [
