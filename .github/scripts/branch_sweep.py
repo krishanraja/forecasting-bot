@@ -127,7 +127,10 @@ def approved(default, open_refs):
 def main():
     default = call('')['default_branch']
     pulls = paged('/pulls?state=all')
-    own = lambda side: side.get('repo') and side['repo'].get('full_name') == REPO
+
+    def own(side):
+        return side.get('repo') and side['repo'].get('full_name') == REPO
+
     open_refs, merged_heads = set(), {}
     for p in pulls:
         if p['state'] == 'open':
